@@ -1,25 +1,20 @@
 import 'package:flutter/material.dart';
-import 'core/constants/app_colors.dart';
-import 'features/home/presentation/screens/home_screen.dart';
+import 'package:get/get.dart';
+import 'package:face_recog_app/app/core/constants/app_colors.dart';
+import 'package:face_recog_app/app/routes/app_pages.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const MyApp());
-}
-
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
+  runApp(
+    GetMaterialApp(
       title: 'Face Recognition App',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: AppColors.primary),
         useMaterial3: true,
       ),
-      home: const HomeScreen(),
-    );
-  }
+      initialRoute: AppPages.INITIAL,
+      getPages: AppPages.routes,
+    ),
+  );
 }

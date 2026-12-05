@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../../../../core/constants/app_colors.dart';
+import 'package:face_recog_app/app/core/constants/app_colors.dart';
 
 class FaceGuideOverlay extends StatelessWidget {
   const FaceGuideOverlay({super.key});

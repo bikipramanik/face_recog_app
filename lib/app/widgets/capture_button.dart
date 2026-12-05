@@ -1,14 +1,16 @@
 import 'package:flutter/material.dart';
-import '../../../../core/constants/app_colors.dart';
+import 'package:face_recog_app/app/core/constants/app_colors.dart';
 
 class CaptureButton extends StatelessWidget {
   final bool isCapturing;
   final VoidCallback onTap;
+  final String label;
 
   const CaptureButton({
     super.key,
     required this.isCapturing,
     required this.onTap,
+    this.label = "Tap to Capture",
   });
 
   @override
@@ -67,9 +69,9 @@ class CaptureButton extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 10),
-        const Text(
-          "Tap to Capture & Register",
-          style: TextStyle(
+        Text(
+          label,
+          style: const TextStyle(
             color: Colors.white70,
             fontSize: 12,
             fontWeight: FontWeight.w500,
