@@ -1,3 +1,4 @@
+import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:face_recog_app/app/core/constants/app_colors.dart';
@@ -12,102 +13,149 @@ class VerifyView extends GetView<VerifyController> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.background,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          // 1. Camera Preview Placeholder
-          Container(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                colors: [Color(0xFF141414), Color(0xFF262626)],
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
+      body: Obx(() {
+        if (controller.errorMessage.value != null) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24.0),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(
+                    Icons.videocam_off_rounded,
+                    color: AppColors.error,
+                    size: 56,
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    controller.errorMessage.value!,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: AppColors.textLight,
+                      fontSize: 15,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  ElevatedButton(
+                    onPressed: controller.initCameras,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
+                    ),
+                    child: const Text("Retry"),
+                  ),
+                ],
               ),
             ),
-            child: Obx(
-              () => Center(
-                child: Text(
-                  controller.isFrontCamera.value
-                      ? "Front Camera Preview"
-                      : "Back Camera Preview",
-                  style: const TextStyle(
-                    color: Colors.white24,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w500,
+          );
+        }
+
+        if (!controller.isCameraInitialized.value ||
+            controller.cameraController == null) {
+          return const Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                CircularProgressIndicator(color: AppColors.primary),
+                SizedBox(height: 16),
+                Text(
+                  "Opening camera for verification...",
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 16),
+                ),
+              ],
+            ),
+          );
+        }
+
+        final cameraController = controller.cameraController!;
+        final cameraValue = cameraController.value;
+
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            // 1. Live Camera Preview
+            ClipRect(
+              child: SizedBox.expand(
+                child: FittedBox(
+                  fit: BoxFit.cover,
+                  child: SizedBox(
+                    width: cameraValue.previewSize?.height ??
+                        MediaQuery.sizeOf(context).width,
+                    height: cameraValue.previewSize?.width ??
+                        MediaQuery.sizeOf(context).height,
+                    child: CameraPreview(cameraController),
                   ),
                 ),
               ),
             ),
-          ),
 
-          // 2. Oval Face Guide Overlay
-          const FaceGuideOverlay(),
+            // 2. Oval Face Guide Overlay
+            const FaceGuideOverlay(),
 
-          // 3. Top Action Bar: Back Button, Title, and Camera Switch Button
-          SafeArea(
-            child: Align(
-              alignment: Alignment.topCenter,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16.0,
-                  vertical: 8.0,
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    IconButton(
-                      style: IconButton.styleFrom(
-                        backgroundColor: Colors.black45,
-                        shape: const CircleBorder(),
+            // 3. Top Action Bar: Back Button, Title, and Camera Switch Button
+            SafeArea(
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16.0,
+                    vertical: 8.0,
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      IconButton(
+                        style: IconButton.styleFrom(
+                          backgroundColor: Colors.black45,
+                          shape: const CircleBorder(),
+                        ),
+                        icon: const Icon(
+                          Icons.arrow_back_ios_new_rounded,
+                          color: Colors.white,
+                          size: 20,
+                        ),
+                        onPressed: () => Get.back(),
                       ),
-                      icon: const Icon(
-                        Icons.arrow_back_ios_new_rounded,
-                        color: Colors.white,
-                        size: 20,
+                      const Text(
+                        "Verify Face",
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          shadows: [
+                            Shadow(
+                              color: Colors.black87,
+                              blurRadius: 8,
+                            ),
+                          ],
+                        ),
                       ),
-                      onPressed: () => Get.back(),
-                    ),
-                    const Text(
-                      "Verify Face",
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        shadows: [
-                          Shadow(
-                            color: Colors.black87,
-                            blurRadius: 8,
-                          ),
-                        ],
+                      IconButton(
+                        tooltip: "Switch Camera",
+                        style: IconButton.styleFrom(
+                          backgroundColor: Colors.black45,
+                          shape: const CircleBorder(),
+                        ),
+                        icon: const Icon(
+                          Icons.cameraswitch_rounded,
+                          color: Colors.white,
+                          size: 24,
+                        ),
+                        onPressed: controller.switchCamera,
                       ),
-                    ),
-                    IconButton(
-                      tooltip: "Switch Camera",
-                      style: IconButton.styleFrom(
-                        backgroundColor: Colors.black45,
-                        shape: const CircleBorder(),
-                      ),
-                      icon: const Icon(
-                        Icons.cameraswitch_rounded,
-                        color: Colors.white,
-                        size: 24,
-                      ),
-                      onPressed: controller.switchCamera,
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
 
-          // 4. Bottom Controls: Shutter / Verify Button
-          SafeArea(
-            child: Align(
-              alignment: Alignment.bottomCenter,
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 30.0),
-                child: Obx(
-                  () => CaptureButton(
+            // 4. Bottom Controls: Shutter / Verify Button
+            SafeArea(
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 30.0),
+                  child: CaptureButton(
                     isCapturing: controller.isCapturing.value,
                     label: "Tap to Capture & Verify",
                     onTap: controller.onCaptureTap,
@@ -115,9 +163,9 @@ class VerifyView extends GetView<VerifyController> {
                 ),
               ),
             ),
-          ),
-        ],
-      ),
+          ],
+        );
+      }),
     );
   }
 }
