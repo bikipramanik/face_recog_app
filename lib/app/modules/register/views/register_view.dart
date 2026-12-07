@@ -4,10 +4,31 @@ import 'package:get/get.dart';
 import 'package:face_recog_app/app/core/constants/app_colors.dart';
 import 'package:face_recog_app/app/modules/register/controllers/register_controller.dart';
 import 'package:face_recog_app/app/widgets/capture_button.dart';
+import 'package:face_recog_app/app/widgets/capture_review_dialog.dart';
 import 'package:face_recog_app/app/widgets/face_guide_overlay.dart';
 
 class RegisterView extends GetView<RegisterController> {
   const RegisterView({super.key});
+
+  Future<void> _handleCapture(BuildContext context) async {
+    final image = await controller.capturePhoto();
+    if (image == null || !context.mounted) return;
+
+    final shouldSubmit = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => CaptureReviewDialog(
+        imagePath: image.path,
+        title: 'Review Face Photo',
+      ),
+    );
+
+    if (shouldSubmit == true) {
+      await controller.submitPhoto(image);
+    } else {
+      await controller.discardPhoto(image);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -158,7 +179,7 @@ class RegisterView extends GetView<RegisterController> {
                   child: CaptureButton(
                     isCapturing: controller.isCapturing.value,
                     label: "Tap to Capture & Register",
-                    onTap: controller.onCaptureTap,
+                    onTap: () => _handleCapture(context),
                   ),
                 ),
               ),

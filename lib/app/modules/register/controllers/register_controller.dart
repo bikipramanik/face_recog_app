@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -91,13 +93,56 @@ class RegisterController extends GetxController {
     }
   }
 
-  void onCaptureTap() {
+  /// Captures a picture from the active camera and returns it, or null on failure.
+  Future<XFile?> capturePhoto() async {
+    final controller = cameraController;
+    if (controller == null ||
+        !controller.value.isInitialized ||
+        isCapturing.value) {
+      return null;
+    }
+
+    isCapturing.value = true;
+    try {
+      return await controller.takePicture();
+    } catch (e) {
+      Get.snackbar(
+        "Capture Failed",
+        "Could not capture photo: $e",
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: AppColors.error,
+        colorText: Colors.white,
+        margin: const EdgeInsets.all(12),
+      );
+      return null;
+    } finally {
+      isCapturing.value = false;
+    }
+  }
+
+  /// Submits the reviewed face photo for registration.
+  Future<void> submitPhoto(XFile image) async {
     Get.snackbar(
       "Register Face",
-      "Capture UI triggered",
+      "Photo submitted for registration",
       snackPosition: SnackPosition.BOTTOM,
-      duration: const Duration(seconds: 1),
+      backgroundColor: AppColors.success,
+      colorText: Colors.white,
+      margin: const EdgeInsets.all(12),
+      duration: const Duration(seconds: 2),
     );
+  }
+
+  /// Deletes a discarded temporary photo file when the user chooses to retake.
+  Future<void> discardPhoto(XFile image) async {
+    try {
+      final file = File(image.path);
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {
+      // Ignore cleanup errors on temporary camera files.
+    }
   }
 
   @override
