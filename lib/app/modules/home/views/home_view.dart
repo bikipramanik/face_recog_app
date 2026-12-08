@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:face_recog_app/app/core/constants/app_colors.dart';
@@ -43,33 +45,135 @@ class HomeView extends GetView<HomeController> {
                       ),
                     ],
                   ),
-                  child: Column(
-                    children: [
-                      Icon(
-                        Icons.no_accounts_outlined,
-                        size: 56,
-                        color: Colors.grey.shade400,
-                      ),
-                      const SizedBox(height: 10),
-                      const Text(
-                        "No Face Registered",
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                          color: Colors.black87,
+                  child: Obx(() {
+                    final faces = controller.registeredFaces;
+                    if (faces.isEmpty) {
+                      return Column(
+                        children: [
+                          Icon(
+                            Icons.no_accounts_outlined,
+                            size: 56,
+                            color: Colors.grey.shade400,
+                          ),
+                          const SizedBox(height: 10),
+                          const Text(
+                            "No Face Registered",
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 16,
+                              color: Colors.black87,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            "Tap 'Register' below to take and save your face photo.",
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Colors.grey.shade600,
+                            ),
+                          ),
+                        ],
+                      );
+                    }
+
+                    final latest = faces.first;
+                    final hasPhoto = File(latest.photoPath).existsSync();
+
+                    return Column(
+                      children: [
+                        Stack(
+                          alignment: Alignment.bottomRight,
+                          children: [
+                            CircleAvatar(
+                              radius: 42,
+                              backgroundColor:
+                                  AppColors.primary.withValues(alpha: 0.15),
+                              backgroundImage: hasPhoto
+                                  ? FileImage(File(latest.photoPath))
+                                  : null,
+                              child: hasPhoto
+                                  ? null
+                                  : const Icon(
+                                      Icons.person_rounded,
+                                      size: 42,
+                                      color: AppColors.primary,
+                                    ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.all(3),
+                              decoration: const BoxDecoration(
+                                color: AppColors.success,
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(
+                                Icons.check,
+                                size: 14,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        "Tap 'Register' below to take and save your face photo.",
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: Colors.grey.shade600,
+                        const SizedBox(height: 10),
+                        Text(
+                          latest.name,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 17,
+                            color: Colors.black87,
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
+                        const SizedBox(height: 4),
+                        Text(
+                          faces.length == 1
+                              ? "1 face registered locally"
+                              : "${faces.length} faces registered locally",
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: Colors.grey.shade600,
+                          ),
+                        ),
+                        if (faces.length > 1) ...[
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            alignment: WrapAlignment.center,
+                            children: faces.map((face) {
+                              final exists = File(face.photoPath).existsSync();
+                              return Chip(
+                                avatar: CircleAvatar(
+                                  backgroundImage: exists
+                                      ? FileImage(File(face.photoPath))
+                                      : null,
+                                  child: exists
+                                      ? null
+                                      : const Icon(Icons.person, size: 14),
+                                ),
+                                label: Text(face.name),
+                                deleteIcon: const Icon(Icons.close, size: 16),
+                                onDeleted: () => controller.deleteFace(face),
+                              );
+                            }).toList(),
+                          ),
+                        ] else ...[
+                          const SizedBox(height: 8),
+                          TextButton.icon(
+                            onPressed: () => controller.deleteFace(latest),
+                            icon: const Icon(
+                              Icons.delete_outline,
+                              size: 18,
+                              color: AppColors.error,
+                            ),
+                            label: const Text(
+                              "Remove",
+                              style: TextStyle(color: AppColors.error),
+                            ),
+                          ),
+                        ],
+                      ],
+                    );
+                  }),
                 ),
                 const SizedBox(height: 20),
                 Padding(

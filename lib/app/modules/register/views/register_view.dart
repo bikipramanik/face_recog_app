@@ -14,7 +14,7 @@ class RegisterView extends GetView<RegisterController> {
     final image = await controller.capturePhoto();
     if (image == null || !context.mounted) return;
 
-    final shouldSubmit = await showDialog<bool>(
+    final name = await showDialog<String?>(
       context: context,
       barrierDismissible: false,
       builder: (_) => CaptureReviewDialog(
@@ -23,8 +23,59 @@ class RegisterView extends GetView<RegisterController> {
       ),
     );
 
-    if (shouldSubmit == true) {
-      await controller.submitPhoto(image);
+    if (name != null && name.isNotEmpty) {
+      final saved = await controller.submitPhoto(image, name);
+      await controller.discardPhoto(image);
+      if (saved && context.mounted) {
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dialogContext) => AlertDialog(
+            backgroundColor: AppColors.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
+            icon: const Icon(
+              Icons.check_circle_rounded,
+              color: AppColors.success,
+              size: 52,
+            ),
+            title: const Text(
+              'Successfully Registered',
+              style: TextStyle(
+                color: AppColors.textLight,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            content: Text(
+              'Face saved locally for $name.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: AppColors.textMuted),
+            ),
+            actionsAlignment: MainAxisAlignment.center,
+            actions: [
+              ElevatedButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 28,
+                    vertical: 12,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+        if (context.mounted) {
+          Get.back();
+        }
+      }
     } else {
       await controller.discardPhoto(image);
     }
@@ -177,13 +228,36 @@ class RegisterView extends GetView<RegisterController> {
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 30.0),
                   child: CaptureButton(
-                    isCapturing: controller.isCapturing.value,
+                    isCapturing: controller.isCapturing.value ||
+                        controller.isSubmitting.value,
                     label: "Tap to Capture & Register",
                     onTap: () => _handleCapture(context),
                   ),
                 ),
               ),
             ),
+
+            if (controller.isSubmitting.value)
+              Container(
+                color: Colors.black54,
+                child: const Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircularProgressIndicator(color: AppColors.primary),
+                      SizedBox(height: 14),
+                      Text(
+                        'Checking face & saving locally...',
+                        style: TextStyle(
+                          color: AppColors.textLight,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
           ],
         );
       }),
