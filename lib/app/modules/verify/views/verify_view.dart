@@ -87,6 +87,44 @@ class VerifyView extends GetView<VerifyController> {
     );
   }
 
+  Widget _buildModeOption({
+    required String label,
+    required IconData icon,
+    required bool isSelected,
+    required VoidCallback? onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        decoration: BoxDecoration(
+          color: isSelected ? AppColors.primary : Colors.transparent,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 16,
+              color: isSelected ? Colors.white : Colors.white70,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                color: isSelected ? Colors.white : Colors.white70,
+                fontSize: 13,
+                fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -150,7 +188,10 @@ class VerifyView extends GetView<VerifyController> {
         final stage = controller.stage.value;
         final result = controller.verifyResult.value;
         final selected = controller.selectedFace.value;
+        final mode = controller.verifyMode.value;
         final hasRegistered = controller.registeredFaces.isNotEmpty;
+        final canChangeMode =
+            stage == VerifyStage.idle || stage == VerifyStage.completed;
 
         return Stack(
           fit: StackFit.expand,
@@ -231,13 +272,83 @@ class VerifyView extends GetView<VerifyController> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      if (hasRegistered && selected != null)
-                        GestureDetector(
-                          onTap: stage == VerifyStage.idle ||
-                                  stage == VerifyStage.completed
-                              ? () => _showProfilePicker(context)
-                              : null,
-                          child: Container(
+                      if (hasRegistered) ...[
+                        Container(
+                          padding: const EdgeInsets.all(3),
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(24),
+                            border: Border.all(color: Colors.white24),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _buildModeOption(
+                                label: '1 : 1',
+                                icon: Icons.person_outline_rounded,
+                                isSelected: mode == VerifyMode.oneToOne,
+                                onTap: canChangeMode
+                                    ? () => controller
+                                        .setVerifyMode(VerifyMode.oneToOne)
+                                    : null,
+                              ),
+                              _buildModeOption(
+                                label: '1 : N',
+                                icon: Icons.groups_outlined,
+                                isSelected: mode == VerifyMode.oneToMany,
+                                onTap: canChangeMode
+                                    ? () => controller
+                                        .setVerifyMode(VerifyMode.oneToMany)
+                                    : null,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        if (mode == VerifyMode.oneToOne && selected != null)
+                          GestureDetector(
+                            onTap: canChangeMode
+                                ? () => _showProfilePicker(context)
+                                : null,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black54,
+                                borderRadius: BorderRadius.circular(24),
+                                border: Border.all(color: Colors.white24),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.person_rounded,
+                                    color: AppColors.primaryLight,
+                                    size: 18,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    'Verifying: ${selected.name}',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  const Icon(
+                                    Icons.keyboard_arrow_down_rounded,
+                                    color: Colors.white70,
+                                    size: 20,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        else if (mode == VerifyMode.oneToMany)
+                          Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 14,
                               vertical: 8,
@@ -251,29 +362,23 @@ class VerifyView extends GetView<VerifyController> {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 const Icon(
-                                  Icons.person_rounded,
+                                  Icons.people_alt_rounded,
                                   color: AppColors.primaryLight,
                                   size: 18,
                                 ),
                                 const SizedBox(width: 8),
                                 Text(
-                                  'Verifying: ${selected.name}',
+                                  'All registered (${controller.registeredFaces.length})',
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 14,
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                                const SizedBox(width: 4),
-                                const Icon(
-                                  Icons.keyboard_arrow_down_rounded,
-                                  color: Colors.white70,
-                                  size: 20,
-                                ),
                               ],
                             ),
                           ),
-                        ),
+                      ],
                     ],
                   ),
                 ),
