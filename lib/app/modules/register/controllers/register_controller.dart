@@ -9,6 +9,7 @@ import 'package:face_recog_app/app/services/face_detection_service.dart';
 import 'package:face_recog_app/app/services/face_recognition_service.dart';
 import 'package:face_recog_app/app/services/local_face_storage_service.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 
@@ -44,21 +45,17 @@ class RegisterController extends GetxController {
   // Three-step guided registration state
   final currentStep = RegisterPoseStep.front.obs;
   final capturedSamples = <RegisterPoseStep, CapturedPoseSample>{}.obs;
-  final stepStatusText = 'Look straight at the camera.'.obs;
+  final stepStatusText = 'Look straight'.obs;
   final isPoseReady = false.obs;
-  final isGuidanceTimedOut = false.obs;
 
-  VoidCallback? onAllStepsCaptured;
-
+  static const MethodChannel _galleryChannel = MethodChannel(
+    'com.example.face_recog_app/gallery',
+  );
   static const Duration _frameThrottleInterval = Duration(milliseconds: 120);
-  static const Duration _stepGuidanceTimeout = Duration(seconds: 25);
-  static const int _requiredStableFrames = 3;
 
   bool _isStreaming = false;
   bool _isProcessingFrame = false;
   DateTime? _lastFrameProcessedAt;
-  DateTime? _stepStartedAt;
-  int _stablePoseFrames = 0;
   final List<double> _yawWindow = [];
 
   final _faceDetection = Get.find<FaceDetectionService>();
@@ -195,11 +192,11 @@ class RegisterController extends GetxController {
   String stepInstructionText(RegisterPoseStep step) {
     switch (step) {
       case RegisterPoseStep.front:
-        return 'Look straight at the camera.';
+        return 'Look straight';
       case RegisterPoseStep.left:
-        return 'Turn your face slightly left.';
+        return 'Turn slightly left';
       case RegisterPoseStep.right:
-        return 'Turn your face slightly right.';
+        return 'Turn slightly right';
     }
   }
 
@@ -208,12 +205,9 @@ class RegisterController extends GetxController {
     if (controller == null || !controller.value.isInitialized) return;
     if (_isStreaming || allStepsCaptured) return;
 
-    isGuidanceTimedOut.value = false;
     isPoseReady.value = false;
-    _stablePoseFrames = 0;
     _yawWindow.clear();
     _lastFrameProcessedAt = null;
-    _stepStartedAt = DateTime.now();
     stepStatusText.value = stepInstructionText(currentStep.value);
     _isStreaming = true;
 
@@ -235,10 +229,6 @@ class RegisterController extends GetxController {
     } catch (_) {}
   }
 
-  Future<void> retryCurrentStepGuidance() async {
-    await startGuidanceStream();
-  }
-
   Future<void> _onGuidanceFrame(CameraImage cameraImage) async {
     if (!_isStreaming ||
         _isProcessingFrame ||
@@ -255,25 +245,18 @@ class RegisterController extends GetxController {
     }
     _lastFrameProcessedAt = now;
 
-    if (_stepStartedAt != null &&
-        now.difference(_stepStartedAt!) > _stepGuidanceTimeout) {
-      await stopGuidanceStream();
-      isGuidanceTimedOut.value = true;
-      isPoseReady.value = false;
-      stepStatusText.value = 'Timed out. Tap Retry when ready.';
-      return;
-    }
-
     _isProcessingFrame = true;
     try {
       final luma = ImageUtils.estimateStreamBrightness(cameraImage);
       if (luma != null) {
         if (luma < ImageUtils.minMeanLuminance) {
-          _softResetStability('Please improve the lighting.');
+          isPoseReady.value = false;
+          stepStatusText.value = 'Improve lighting';
           return;
         }
         if (luma > ImageUtils.maxMeanLuminance) {
-          _softResetStability('Too bright. Avoid harsh backlight.');
+          isPoseReady.value = false;
+          stepStatusText.value = 'Avoid harsh backlight';
           return;
         }
       }
@@ -289,11 +272,13 @@ class RegisterController extends GetxController {
       if (!_isStreaming) return;
 
       if (faces.isEmpty) {
-        _softResetStability('Position your face inside the frame.');
+        isPoseReady.value = false;
+        stepStatusText.value = 'Position your face in the frame';
         return;
       }
       if (faces.length > 1) {
-        _softResetStability('Only one face should be in the frame.');
+        isPoseReady.value = false;
+        stepStatusText.value = 'Keep only one face in the frame';
         return;
       }
 
@@ -302,11 +287,13 @@ class RegisterController extends GetxController {
       final box = face.boundingBox;
 
       if (box.width < imageSize.width * 0.24) {
-        _softResetStability('Move closer to the camera.');
+        isPoseReady.value = false;
+        stepStatusText.value = 'Move closer';
         return;
       }
       if (box.width > imageSize.width * 0.85) {
-        _softResetStability('Move your face a little back.');
+        isPoseReady.value = false;
+        stepStatusText.value = 'Move slightly back';
         return;
       }
 
@@ -316,20 +303,23 @@ class RegisterController extends GetxController {
           box.top < marginY ||
           box.right > imageSize.width - marginX ||
           box.bottom > imageSize.height - marginY) {
-        _softResetStability('Center your face inside the frame.');
+        isPoseReady.value = false;
+        stepStatusText.value = 'Center your face';
         return;
       }
 
       final pitch = (face.headEulerAngleX ?? 0).abs();
       final roll = (face.headEulerAngleZ ?? 0).abs();
-      if (pitch > 18 || roll > 15) {
-        _softResetStability('Keep your head level.');
+      if (pitch > 20 || roll > 18) {
+        isPoseReady.value = false;
+        stepStatusText.value = 'Keep your head level';
         return;
       }
 
       final rawYaw = face.headEulerAngleY;
       if (rawYaw == null) {
-        _softResetStability(stepInstructionText(currentStep.value));
+        isPoseReady.value = false;
+        stepStatusText.value = stepInstructionText(currentStep.value);
         return;
       }
 
@@ -343,27 +333,14 @@ class RegisterController extends GetxController {
       final step = currentStep.value;
       final poseFeedback = _evaluateStreamPose(step, smoothedYaw);
       if (poseFeedback != null) {
-        _softResetStability(poseFeedback);
+        isPoseReady.value = false;
+        stepStatusText.value = poseFeedback;
         return;
       }
 
-      _stablePoseFrames++;
+      // Broad pose looks good; user can manually tap Capture anytime.
       isPoseReady.value = true;
-      stepStatusText.value = 'Hold still...';
-      debugPrint(
-        '🎯[Register Stream] step=${step.name} smoothedYaw=${smoothedYaw.toStringAsFixed(1)}° '
-        'stable=$_stablePoseFrames/$_requiredStableFrames',
-      );
-
-      if (_stablePoseFrames >= _requiredStableFrames) {
-        _isProcessingFrame = false;
-        final readyForReview = await captureCurrentStep();
-        if (readyForReview) {
-          onAllStepsCaptured?.call();
-        } else if (!allStepsCaptured) {
-          await startGuidanceStream();
-        }
-      }
+      stepStatusText.value = 'Looks good — tap Capture';
     } catch (e) {
       debugPrint('⚠️[Register Stream] Guidance frame error: $e');
     } finally {
@@ -371,56 +348,32 @@ class RegisterController extends GetxController {
     }
   }
 
-  void _softResetStability(String message) {
-    // Decrement gradually to avoid resetting progress on a single noisy frame.
-    if (_stablePoseFrames > 0) {
-      _stablePoseFrames--;
-    }
-    if (_stablePoseFrames == 0) {
-      isPoseReady.value = false;
-    }
-    stepStatusText.value = message;
-  }
-
-  /// Evaluates smoothed [yaw] with a 2° hysteresis grace band once pose is ready.
+  /// Broad pose classification: rejects frontal/opposite/extreme-profile (>35°),
+  /// while accepting natural left/right turns without strict degree targets.
   String? _evaluateStreamPose(RegisterPoseStep step, double yaw) {
     final frontCam = isFrontCamera.value;
-    final grace = isPoseReady.value ? 2.0 : 0.0;
-
     switch (step) {
       case RegisterPoseStep.front:
-        final limit = 6.0 + grace;
-        if (yaw.abs() <= limit) return null;
-        return 'Look straight at the camera.';
-
+        return yaw.abs() <= 10.0 ? null : 'Look straight';
       case RegisterPoseStep.left:
         if (frontCam) {
-          if (yaw >= 10.0 - grace && yaw <= 20.0 + grace) return null;
-          if (yaw > 20.0 + grace) {
-            return 'Turn back slightly toward the center.';
-          }
-          return 'Turn your face slightly left.';
+          if (yaw >= 5.0 && yaw <= 35.0) return null;
+          if (yaw > 35.0) return 'Turn back slightly';
+          return 'Turn slightly left';
         } else {
-          if (yaw <= -10.0 + grace && yaw >= -20.0 - grace) return null;
-          if (yaw < -20.0 - grace) {
-            return 'Turn back slightly toward the center.';
-          }
-          return 'Turn your face slightly left.';
+          if (yaw <= -5.0 && yaw >= -35.0) return null;
+          if (yaw < -35.0) return 'Turn back slightly';
+          return 'Turn slightly left';
         }
-
       case RegisterPoseStep.right:
         if (frontCam) {
-          if (yaw <= -10.0 + grace && yaw >= -20.0 - grace) return null;
-          if (yaw < -20.0 - grace) {
-            return 'Turn back slightly toward the center.';
-          }
-          return 'Turn your face slightly right.';
+          if (yaw <= -5.0 && yaw >= -35.0) return null;
+          if (yaw < -35.0) return 'Turn back slightly';
+          return 'Turn slightly right';
         } else {
-          if (yaw >= 10.0 - grace && yaw <= 20.0 + grace) return null;
-          if (yaw > 20.0 + grace) {
-            return 'Turn back slightly toward the center.';
-          }
-          return 'Turn your face slightly right.';
+          if (yaw >= 5.0 && yaw <= 35.0) return null;
+          if (yaw > 35.0) return 'Turn back slightly';
+          return 'Turn slightly right';
         }
     }
   }
@@ -431,14 +384,40 @@ class RegisterController extends GetxController {
       capturedSamples.containsKey(RegisterPoseStep.right);
 
   /// Captures and validates a photo for the [currentStep], extracts its L2-normalized
-  /// embedding, and automatically advances to the next missing step.
-  /// Returns `true` when all 3 steps are complete and ready for final confirmation.
+  /// embedding, and advances to the next step.
   Future<bool> captureCurrentStep() async {
     final step = currentStep.value;
     await stopGuidanceStream();
     final image = await capturePhoto();
     if (image == null) return false;
 
+    return _processStepImage(image, step: step);
+  }
+
+  /// Opens the native Android gallery picker for [currentStep] and validates the
+  /// selected photo using the exact same detection, quality, anti-spoof, and pose pipeline.
+  Future<bool> pickFromGalleryForCurrentStep() async {
+    if (isCapturing.value || isSubmitting.value) return false;
+    final step = currentStep.value;
+    await stopGuidanceStream();
+
+    try {
+      final pickedPath = await _galleryChannel.invokeMethod<String>('pickImage');
+      if (pickedPath == null || pickedPath.isEmpty) {
+        return false;
+      }
+      return await _processStepImage(XFile(pickedPath), step: step);
+    } catch (e) {
+      debugPrint('❌❌[Register] Gallery pick failed: $e');
+      _showError('Could not open gallery image.');
+      return false;
+    }
+  }
+
+  Future<bool> _processStepImage(
+    XFile image, {
+    required RegisterPoseStep step,
+  }) async {
     isSubmitting.value = true;
     try {
       final embedding = await _extractQualityCheckedEmbedding(
@@ -471,13 +450,23 @@ class RegisterController extends GetxController {
       } else if (!capturedSamples.containsKey(RegisterPoseStep.right)) {
         currentStep.value = RegisterPoseStep.right;
       }
-      _stablePoseFrames = 0;
       _yawWindow.clear();
       isPoseReady.value = false;
-      _stepStartedAt = DateTime.now();
       stepStatusText.value = allStepsCaptured
-          ? 'Perfect! Face captured.'
+          ? 'Photo captured'
           : stepInstructionText(currentStep.value);
+
+      if (!allStepsCaptured) {
+        Get.snackbar(
+          'Photo captured',
+          'Next: ${stepInstructionText(currentStep.value)}',
+          snackPosition: SnackPosition.TOP,
+          backgroundColor: AppColors.success,
+          colorText: Colors.white,
+          margin: const EdgeInsets.all(12),
+          duration: const Duration(seconds: 2),
+        );
+      }
 
       return allStepsCaptured;
     } catch (e) {
@@ -693,36 +682,36 @@ class RegisterController extends GetxController {
       qualityError = _faceDetection.validateFaceQualityForPose(
         face,
         imageSize,
-        minYaw: -6.0,
-        maxYaw: 6.0,
+        minYaw: -10.0,
+        maxYaw: 10.0,
         yawErrorMessage: 'Look straight at the camera.',
       );
     } else if (poseStep == RegisterPoseStep.left) {
-      // Un-mirrored front camera JPEGs have positive yaw when turning left.
-      final minYaw = frontCam ? 9.0 : -21.0;
-      final maxYaw = frontCam ? 21.0 : -9.0;
-      final overTurned = frontCam ? yaw > maxYaw : yaw < minYaw;
+      // Broad pose: accept natural left turn (5°..35°), reject frontal or extreme profile.
+      final minYaw = frontCam ? 5.0 : -35.0;
+      final maxYaw = frontCam ? 35.0 : -5.0;
+      final extremeProfile = frontCam ? yaw > maxYaw : yaw < minYaw;
       qualityError = _faceDetection.validateFaceQualityForPose(
         face,
         imageSize,
         minYaw: minYaw,
         maxYaw: maxYaw,
-        yawErrorMessage: overTurned
-            ? 'Turn back slightly toward the center.'
-            : 'Turn your face slightly left.',
+        yawErrorMessage: extremeProfile
+            ? 'Turn back slightly — avoid extreme side profile.'
+            : 'Turn slightly left.',
       );
     } else if (poseStep == RegisterPoseStep.right) {
-      final minYaw = frontCam ? -21.0 : 9.0;
-      final maxYaw = frontCam ? -9.0 : 21.0;
-      final overTurned = frontCam ? yaw < minYaw : yaw > maxYaw;
+      final minYaw = frontCam ? -35.0 : 5.0;
+      final maxYaw = frontCam ? -5.0 : 35.0;
+      final extremeProfile = frontCam ? yaw < minYaw : yaw > maxYaw;
       qualityError = _faceDetection.validateFaceQualityForPose(
         face,
         imageSize,
         minYaw: minYaw,
         maxYaw: maxYaw,
-        yawErrorMessage: overTurned
-            ? 'Turn back slightly toward the center.'
-            : 'Turn your face slightly right.',
+        yawErrorMessage: extremeProfile
+            ? 'Turn back slightly — avoid extreme side profile.'
+            : 'Turn slightly right.',
       );
     } else {
       qualityError = _faceDetection.validateFaceQuality(face, imageSize);

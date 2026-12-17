@@ -22,6 +22,17 @@ class RegisterView extends GetView<RegisterController> {
     await _showConfirmationDialog(context);
   }
 
+  Future<void> _handleGalleryPick(BuildContext context) async {
+    final readyForReview = await controller.pickFromGalleryForCurrentStep();
+    if (!context.mounted) return;
+    if (!readyForReview) {
+      await controller.startGuidanceStream();
+      return;
+    }
+
+    await _showConfirmationDialog(context);
+  }
+
   Future<void> _showConfirmationDialog(
     BuildContext context, {
     String initialName = '',
@@ -107,12 +118,6 @@ class RegisterView extends GetView<RegisterController> {
 
   @override
   Widget build(BuildContext context) {
-    controller.onAllStepsCaptured = () {
-      if (context.mounted) {
-        _showConfirmationDialog(context);
-      }
-    };
-
     return Scaffold(
       backgroundColor: AppColors.background,
       body: Obx(() {
@@ -261,37 +266,51 @@ class RegisterView extends GetView<RegisterController> {
               ),
             ),
 
-            // 4. Bottom Controls: Shutter / Retry Button
+            // 4. Bottom Controls: Manual Capture + Optional Gallery Upload
             SafeArea(
               child: Align(
                 alignment: Alignment.bottomCenter,
                 child: Padding(
-                  padding: const EdgeInsets.only(bottom: 30.0),
-                  child: controller.isGuidanceTimedOut.value
-                      ? ElevatedButton.icon(
-                          onPressed: controller.retryCurrentStepGuidance,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primary,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 28,
-                              vertical: 14,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(28),
-                            ),
+                  padding: const EdgeInsets.only(bottom: 24.0),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CaptureButton(
+                        isCapturing: controller.isCapturing.value ||
+                            controller.isSubmitting.value,
+                        label: _captureLabel(controller.currentStep.value),
+                        onTap: () => _handleCapture(context),
+                      ),
+                      const SizedBox(height: 10),
+                      TextButton.icon(
+                        onPressed: (controller.isCapturing.value ||
+                                controller.isSubmitting.value)
+                            ? null
+                            : () => _handleGalleryPick(context),
+                        style: TextButton.styleFrom(
+                          backgroundColor: Colors.black54,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 8,
                           ),
-                          icon: const Icon(Icons.refresh_rounded),
-                          label: const Text('Retry Pose'),
-                        )
-                      : CaptureButton(
-                          isCapturing: controller.isCapturing.value ||
-                              controller.isSubmitting.value,
-                          label: controller.isPoseReady.value
-                              ? 'Hold still...'
-                              : _captureLabel(controller.currentStep.value),
-                          onTap: () => _handleCapture(context),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(20),
+                            side: const BorderSide(color: Colors.white24),
+                          ),
                         ),
+                        icon: const Icon(
+                          Icons.photo_library_outlined,
+                          size: 18,
+                          color: AppColors.primaryLight,
+                        ),
+                        label: const Text(
+                          'Upload from Gallery',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
