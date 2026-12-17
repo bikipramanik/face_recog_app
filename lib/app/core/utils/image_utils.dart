@@ -7,6 +7,41 @@ import 'package:camera/camera.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:image/image.dart' as img;
 
+class RawCameraFrameSnapshot {
+  final int width;
+  final int height;
+  final ImageFormatGroup formatGroup;
+  final int sensorOrientation;
+  final List<Uint8List> planeBytes;
+  final List<int> planeRowStrides;
+  final List<int?> planePixelStrides;
+
+  const RawCameraFrameSnapshot({
+    required this.width,
+    required this.height,
+    required this.formatGroup,
+    required this.sensorOrientation,
+    required this.planeBytes,
+    required this.planeRowStrides,
+    required this.planePixelStrides,
+  });
+
+  factory RawCameraFrameSnapshot.fromCameraImage(
+    CameraImage image,
+    CameraDescription camera,
+  ) {
+    return RawCameraFrameSnapshot(
+      width: image.width,
+      height: image.height,
+      formatGroup: image.format.group,
+      sensorOrientation: camera.sensorOrientation,
+      planeBytes: image.planes.map((p) => Uint8List.fromList(p.bytes)).toList(),
+      planeRowStrides: image.planes.map((p) => p.bytesPerRow).toList(),
+      planePixelStrides: image.planes.map((p) => p.bytesPerPixel).toList(),
+    );
+  }
+}
+
 class PreparedFaceData {
   final int imageWidth;
   final int imageHeight;
@@ -89,22 +124,385 @@ class ImageUtils {
     CameraImage image,
     CameraDescription camera,
   ) {
+    final planeBytes = image.planes.map((p) => p.bytes).toList();
+    final planeRowStrides = image.planes.map((p) => p.bytesPerRow).toList();
+    final planePixelStrides = image.planes.map((p) => p.bytesPerPixel).toList();
+    return _rawPlanesToUprightImage(
+      width: image.width,
+      height: image.height,
+      formatGroup: image.format.group,
+      sensorOrientation: camera.sensorOrientation,
+      planeBytes: planeBytes,
+      planeRowStrides: planeRowStrides,
+      planePixelStrides: planePixelStrides,
+    );
+  }
+
+  /// Prepares `[1, H, W, 3]` Float32 tensors for multiple faces from a single [CameraImage]
+  /// in a background isolate, decoding and rotating the frame only once per batch.
+  static Future<Map<int, Float32List>> prepareMultipleFacesFromCameraImage({
+    required CameraImage image,
+    required CameraDescription camera,
+    required Map<int, Rect> faceBoxes,
+    int recognitionWidth = 112,
+    int recognitionHeight = 112,
+    double recognitionMean = 128.0,
+    double recognitionStd = 128.0,
+  }) {
+    if (faceBoxes.isEmpty) return Future.value({});
+
+    final width = image.width;
+    final height = image.height;
+    final formatGroup = image.format.group;
+    final sensorOrientation = camera.sensorOrientation;
+    final planeBytes =
+        image.planes.map((p) => Uint8List.fromList(p.bytes)).toList();
+    final planeRowStrides = image.planes.map((p) => p.bytesPerRow).toList();
+    final planePixelStrides = image.planes.map((p) => p.bytesPerPixel).toList();
+    final serializedBoxes = faceBoxes.map(
+      (id, rect) => MapEntry(id, [rect.left, rect.top, rect.right, rect.bottom]),
+    );
+
+    return Isolate.run(() {
+      final oriented = _rawPlanesToUprightImage(
+        width: width,
+        height: height,
+        formatGroup: formatGroup,
+        sensorOrientation: sensorOrientation,
+        planeBytes: planeBytes,
+        planeRowStrides: planeRowStrides,
+        planePixelStrides: planePixelStrides,
+      );
+      if (oriented == null) return <int, Float32List>{};
+
+      final result = <int, Float32List>{};
+      for (final entry in serializedBoxes.entries) {
+        final coords = entry.value;
+        final box = Rect.fromLTRB(coords[0], coords[1], coords[2], coords[3]);
+        final crop = cropSquareFace(oriented, box, marginRatio: 0.08);
+        result[entry.key] = imageToFloat32Buffer(
+          crop,
+          width: recognitionWidth,
+          height: recognitionHeight,
+          mean: recognitionMean,
+          std: recognitionStd,
+        );
+      }
+      return result;
+    });
+  }
+
+  /// Computes the clamped square crop coordinates `[left, top, right, bottom]`
+  /// in upright image space matching [cropSquareFace].
+  static List<int> computeSquareCropBounds({
+    required double boxLeft,
+    required double boxTop,
+    required double boxRight,
+    required double boxBottom,
+    required int uprightWidth,
+    required int uprightHeight,
+    double marginRatio = 0.08,
+  }) {
+    final width = boxRight - boxLeft;
+    final height = boxBottom - boxTop;
+    final maxSide = width > height ? width : height;
+    final halfSide = (maxSide * (1.0 + 2.0 * marginRatio)) / 2.0;
+    final cx = (boxLeft + boxRight) * 0.5;
+    final cy = (boxTop + boxBottom) * 0.5;
+
+    final left = (cx - halfSide).round().clamp(0, uprightWidth - 1);
+    final top = (cy - halfSide).round().clamp(0, uprightHeight - 1);
+    final right = (cx + halfSide).round().clamp(left + 1, uprightWidth);
+    final bottom = (cy + halfSide).round().clamp(top + 1, uprightHeight);
+    return [left, top, right, bottom];
+  }
+
+  /// Directly extracts, rotates, and resizes a single face ROI from raw camera planes
+  /// into a pre-allocated RGB [outRgbBytes] buffer of length `outWidth * outHeight * 3`.
+  /// Avoids converting or rotating background pixels and eliminates `img.Image` allocations.
+  static bool extractRoiRgbIntoBuffer({
+    required RawCameraFrameSnapshot frame,
+    required int cropLeft,
+    required int cropTop,
+    required int cropRight,
+    required int cropBottom,
+    required Uint8List outRgbBytes,
+    int outWidth = 112,
+    int outHeight = 112,
+  }) {
+    final srcW = frame.width;
+    final srcH = frame.height;
+    final cropW = cropRight - cropLeft;
+    final cropH = cropBottom - cropTop;
+    if (cropW <= 0 ||
+        cropH <= 0 ||
+        outRgbBytes.length < outWidth * outHeight * 3) {
+      return false;
+    }
+
+    final angle = frame.sensorOrientation;
+    final swapped = angle == 90 || angle == 270;
+    final uprightW = swapped ? srcH : srcW;
+    final uprightH = swapped ? srcW : srcH;
+
+    final scaleX = outWidth > 1 ? (cropW - 1) / (outWidth - 1) : 0.0;
+    final scaleY = outHeight > 1 ? (cropH - 1) / (outHeight - 1) : 0.0;
+
+    // Precompute 1D coordinate and fixed-point 8-bit fractional tables (0..256).
+    final ux0Arr = Int32List(outWidth);
+    final ux1Arr = Int32List(outWidth);
+    final fxArr = Int32List(outWidth);
+    for (int ox = 0; ox < outWidth; ox++) {
+      final uxF = cropLeft + ox * scaleX;
+      final u0 = uxF.floor().clamp(0, uprightW - 1);
+      ux0Arr[ox] = u0;
+      ux1Arr[ox] = (u0 + 1).clamp(0, uprightW - 1);
+      fxArr[ox] = ((uxF - u0) * 256.0).round().clamp(0, 256);
+    }
+
+    final uy0Arr = Int32List(outHeight);
+    final uy1Arr = Int32List(outHeight);
+    final fyArr = Int32List(outHeight);
+    for (int oy = 0; oy < outHeight; oy++) {
+      final uyF = cropTop + oy * scaleY;
+      final u0 = uyF.floor().clamp(0, uprightH - 1);
+      uy0Arr[oy] = u0;
+      uy1Arr[oy] = (u0 + 1).clamp(0, uprightH - 1);
+      fyArr[oy] = ((uyF - u0) * 256.0).round().clamp(0, 256);
+    }
+
+    if (frame.formatGroup == ImageFormatGroup.bgra8888 &&
+        frame.planeBytes.isNotEmpty) {
+      final bytes = frame.planeBytes[0];
+      final rowStride = frame.planeRowStrides[0];
+      int outIdx = 0;
+      for (int oy = 0; oy < outHeight; oy++) {
+        final uy = uy0Arr[oy];
+        for (int ox = 0; ox < outWidth; ox++) {
+          final ux = ux0Arr[ox];
+          final sx = _mapUprightToSrcX(ux, uy, angle, srcW);
+          final sy = _mapUprightToSrcY(ux, uy, angle, srcH);
+          final p = sy * rowStride + sx * 4;
+          outRgbBytes[outIdx++] = bytes[p + 2];
+          outRgbBytes[outIdx++] = bytes[p + 1];
+          outRgbBytes[outIdx++] = bytes[p];
+        }
+      }
+      return true;
+    }
+
+    final isNv21 = frame.formatGroup == ImageFormatGroup.nv21 &&
+        frame.planeBytes.isNotEmpty;
+    final isYuv420 = frame.formatGroup == ImageFormatGroup.yuv420 &&
+        frame.planeBytes.length >= 3;
+    if (!isNv21 && !isYuv420) return false;
+
+    final yBytes = frame.planeBytes[0];
+    final rawStride0 =
+        frame.planeRowStrides.isNotEmpty ? frame.planeRowStrides[0] : srcW;
+    final yRowStride = isNv21
+        ? (rawStride0 >= srcW &&
+                yBytes.length >= rawStride0 * srcH + (srcH >> 1) * rawStride0
+            ? rawStride0
+            : srcW)
+        : rawStride0;
+    final nv21FrameSize = yRowStride * srcH;
+    final nv21MaxIdx = yBytes.length - 1;
+    if (isNv21 && nv21MaxIdx < 1) return false;
+
+    final uBytes = isYuv420 ? frame.planeBytes[1] : yBytes;
+    final vBytes = isYuv420 ? frame.planeBytes[2] : yBytes;
+    final uRowStride = isYuv420 ? frame.planeRowStrides[1] : 0;
+    final vRowStride = isYuv420 ? frame.planeRowStrides[2] : 0;
+    final uPixelStride = isYuv420 ? (frame.planePixelStrides[1] ?? 1) : 1;
+    final vPixelStride = isYuv420 ? (frame.planePixelStrides[2] ?? 1) : 1;
+
+    int outIdx = 0;
+    for (int oy = 0; oy < outHeight; oy++) {
+      final uy0 = uy0Arr[oy];
+      final uy1 = uy1Arr[oy];
+      final fy = fyArr[oy];
+      final ify = 256 - fy;
+
+      for (int ox = 0; ox < outWidth; ox++) {
+        final ux0 = ux0Arr[ox];
+        final ux1 = ux1Arr[ox];
+        final fx = fxArr[ox];
+        final ifx = 256 - fx;
+
+        final int sx00, sy00, sx10, sy10, sx01, sy01, sx11, sy11;
+        if (angle == 90) {
+          sx00 = uy0; sy00 = srcH - 1 - ux0;
+          sx10 = uy0; sy10 = srcH - 1 - ux1;
+          sx01 = uy1; sy01 = srcH - 1 - ux0;
+          sx11 = uy1; sy11 = srcH - 1 - ux1;
+        } else if (angle == 270) {
+          sx00 = srcW - 1 - uy0; sy00 = ux0;
+          sx10 = srcW - 1 - uy0; sy10 = ux1;
+          sx01 = srcW - 1 - uy1; sy01 = ux0;
+          sx11 = srcW - 1 - uy1; sy11 = ux1;
+        } else if (angle == 180) {
+          sx00 = srcW - 1 - ux0; sy00 = srcH - 1 - uy0;
+          sx10 = srcW - 1 - ux1; sy10 = srcH - 1 - uy0;
+          sx01 = srcW - 1 - ux0; sy01 = srcH - 1 - uy1;
+          sx11 = srcW - 1 - ux1; sy11 = srcH - 1 - uy1;
+        } else {
+          sx00 = ux0; sy00 = uy0;
+          sx10 = ux1; sy10 = uy0;
+          sx01 = ux0; sy01 = uy1;
+          sx11 = ux1; sy11 = uy1;
+        }
+
+        // Fixed-point 16-bit bilinear luma interpolation (zero float ops).
+        final w00 = ifx * ify;
+        final w10 = fx * ify;
+        final w01 = ifx * fy;
+        final w11 = fx * fy;
+        final yp = (yBytes[sy00 * yRowStride + sx00] * w00 +
+                yBytes[sy10 * yRowStride + sx10] * w10 +
+                yBytes[sy01 * yRowStride + sx01] * w01 +
+                yBytes[sy11 * yRowStride + sx11] * w11 +
+                32768) >>
+            16;
+
+        final uvSx = fx < 128 ? (fy < 128 ? sx00 : sx01) : (fy < 128 ? sx10 : sx11);
+        final uvSy = fx < 128 ? (fy < 128 ? sy00 : sy01) : (fy < 128 ? sy10 : sy11);
+
+        final int up;
+        final int vp;
+        if (isNv21) {
+          var uvIdx = nv21FrameSize + (uvSy >> 1) * yRowStride + (uvSx & ~1);
+          if (uvIdx < 0) {
+            uvIdx = 0;
+          } else if (uvIdx >= nv21MaxIdx) {
+            uvIdx = nv21MaxIdx - 1;
+          }
+          vp = yBytes[uvIdx] - 128;
+          up = yBytes[uvIdx + 1] - 128;
+        } else {
+          final uvCol = uvSx >> 1;
+          final uvRow = uvSy >> 1;
+          up = uBytes[uvRow * uRowStride + uvCol * uPixelStride] - 128;
+          vp = vBytes[uvRow * vRowStride + uvCol * vPixelStride] - 128;
+        }
+
+        // Fixed-point BT.601 YUV -> RGB (scaled by 1024).
+        final r = yp + ((1436 * vp + 512) >> 10);
+        final g = yp - ((352 * up + 731 * vp + 512) >> 10);
+        final b = yp + ((1815 * up + 512) >> 10);
+
+        outRgbBytes[outIdx++] = r < 0 ? 0 : (r > 255 ? 255 : r);
+        outRgbBytes[outIdx++] = g < 0 ? 0 : (g > 255 ? 255 : g);
+        outRgbBytes[outIdx++] = b < 0 ? 0 : (b > 255 ? 255 : b);
+      }
+    }
+    return true;
+  }
+
+  static int _mapUprightToSrcX(int ux, int uy, int angle, int srcW) {
+    if (angle == 90) return uy;
+    if (angle == 270) return srcW - 1 - uy;
+    if (angle == 180) return srcW - 1 - ux;
+    return ux;
+  }
+
+  static int _mapUprightToSrcY(int ux, int uy, int angle, int srcH) {
+    if (angle == 90) return srcH - 1 - ux;
+    if (angle == 270) return ux;
+    if (angle == 180) return srcH - 1 - uy;
+    return uy;
+  }
+
+  /// Packs flat RGB bytes `[0..255]` directly into a pre-allocated `[1, H, W, 3]` tensor
+  /// normalized by `(channel - mean) / std` with zero allocations.
+  static void packRgbBytesIntoTensor4D({
+    required Uint8List rgbBytes,
+    required List<List<List<List<double>>>> tensor4D,
+    required int width,
+    required int height,
+    double mean = 128.0,
+    double std = 128.0,
+  }) {
+    final invStd = 1.0 / std;
+    final batch = tensor4D[0];
+    int srcIdx = 0;
+    for (int y = 0; y < height; y++) {
+      final row = batch[y];
+      for (int x = 0; x < width; x++) {
+        final px = row[x];
+        px[0] = (rgbBytes[srcIdx++] - mean) * invStd;
+        px[1] = (rgbBytes[srcIdx++] - mean) * invStd;
+        px[2] = (rgbBytes[srcIdx++] - mean) * invStd;
+      }
+    }
+  }
+
+  /// Packs flat Float32 tensor `[1, H, W, 3]` directly into a pre-allocated `[1, H, W, 3]` tensor.
+  static void copyFloat32IntoTensor4D({
+    required Float32List buffer,
+    required List<List<List<List<double>>>> tensor4D,
+    required int width,
+    required int height,
+  }) {
+    final batch = tensor4D[0];
+    int idx = 0;
+    for (int y = 0; y < height; y++) {
+      final row = batch[y];
+      for (int x = 0; x < width; x++) {
+        final px = row[x];
+        px[0] = buffer[idx++];
+        px[1] = buffer[idx++];
+        px[2] = buffer[idx++];
+      }
+    }
+  }
+
+  static img.Image? _rawPlanesToUprightImage({
+    required int width,
+    required int height,
+    required ImageFormatGroup formatGroup,
+    required int sensorOrientation,
+    required List<Uint8List> planeBytes,
+    required List<int> planeRowStrides,
+    required List<int?> planePixelStrides,
+  }) {
     img.Image? converted;
-    if (image.format.group == ImageFormatGroup.yuv420) {
-      converted = _convertYuv420ToImage(image);
-    } else if (image.format.group == ImageFormatGroup.bgra8888) {
-      converted = _convertBgra8888ToImage(image);
-    } else if (image.format.group == ImageFormatGroup.nv21) {
-      converted = _convertNv21ToImage(image);
+    if (formatGroup == ImageFormatGroup.yuv420 && planeBytes.length >= 3) {
+      converted = _convertRawYuv420ToImage(
+        width: width,
+        height: height,
+        yBytes: planeBytes[0],
+        uBytes: planeBytes[1],
+        vBytes: planeBytes[2],
+        yRowStride: planeRowStrides[0],
+        uRowStride: planeRowStrides[1],
+        vRowStride: planeRowStrides[2],
+        uPixelStride: planePixelStrides[1] ?? 1,
+        vPixelStride: planePixelStrides[2] ?? 1,
+      );
+    } else if (formatGroup == ImageFormatGroup.bgra8888 &&
+        planeBytes.isNotEmpty) {
+      converted = img.Image.fromBytes(
+        width: width,
+        height: height,
+        bytes: planeBytes[0].buffer,
+        order: img.ChannelOrder.bgra,
+        rowStride: planeRowStrides[0],
+      );
+    } else if (formatGroup == ImageFormatGroup.nv21 && planeBytes.isNotEmpty) {
+      converted = _convertRawNv21ToImage(
+        width: width,
+        height: height,
+        bytes: planeBytes[0],
+      );
     }
     if (converted == null) return null;
 
-    final angle = camera.sensorOrientation;
-    if (angle == 90) {
+    if (sensorOrientation == 90) {
       return img.copyRotate(converted, angle: 90);
-    } else if (angle == 180) {
+    } else if (sensorOrientation == 180) {
       return img.copyRotate(converted, angle: 180);
-    } else if (angle == 270) {
+    } else if (sensorOrientation == 270) {
       return img.copyRotate(converted, angle: 270);
     }
     return converted;
@@ -376,26 +774,29 @@ class ImageUtils {
     return nv21;
   }
 
-  static img.Image _convertYuv420ToImage(CameraImage image) {
-    final width = image.width;
-    final height = image.height;
-    final yPlane = image.planes[0];
-    final uPlane = image.planes[1];
-    final vPlane = image.planes[2];
-
-    final uPixelStride = uPlane.bytesPerPixel ?? 1;
-    final vPixelStride = vPlane.bytesPerPixel ?? 1;
+  static img.Image _convertRawYuv420ToImage({
+    required int width,
+    required int height,
+    required Uint8List yBytes,
+    required Uint8List uBytes,
+    required Uint8List vBytes,
+    required int yRowStride,
+    required int uRowStride,
+    required int vRowStride,
+    required int uPixelStride,
+    required int vPixelStride,
+  }) {
     final out = img.Image(width: width, height: height);
 
     for (int y = 0; y < height; y++) {
-      final yRow = y * yPlane.bytesPerRow;
-      final uvRow = (y >> 1) * uPlane.bytesPerRow;
-      final vvRow = (y >> 1) * vPlane.bytesPerRow;
+      final yRow = y * yRowStride;
+      final uvRow = (y >> 1) * uRowStride;
+      final vvRow = (y >> 1) * vRowStride;
       for (int x = 0; x < width; x++) {
         final uvCol = x >> 1;
-        final yp = yPlane.bytes[yRow + x];
-        final up = uPlane.bytes[uvRow + uvCol * uPixelStride];
-        final vp = vPlane.bytes[vvRow + uvCol * vPixelStride];
+        final yp = yBytes[yRow + x];
+        final up = uBytes[uvRow + uvCol * uPixelStride];
+        final vp = vBytes[vvRow + uvCol * vPixelStride];
 
         final r = (yp + 1.402 * (vp - 128)).round().clamp(0, 255);
         final g =
@@ -409,10 +810,11 @@ class ImageUtils {
     return out;
   }
 
-  static img.Image _convertNv21ToImage(CameraImage image) {
-    final width = image.width;
-    final height = image.height;
-    final bytes = image.planes[0].bytes;
+  static img.Image _convertRawNv21ToImage({
+    required int width,
+    required int height,
+    required Uint8List bytes,
+  }) {
     final frameSize = width * height;
     final out = img.Image(width: width, height: height);
 
@@ -433,16 +835,5 @@ class ImageUtils {
       }
     }
     return out;
-  }
-
-  static img.Image _convertBgra8888ToImage(CameraImage image) {
-    final plane = image.planes[0];
-    return img.Image.fromBytes(
-      width: image.width,
-      height: image.height,
-      bytes: plane.bytes.buffer,
-      order: img.ChannelOrder.bgra,
-      rowStride: plane.bytesPerRow,
-    );
   }
 }

@@ -7,6 +7,7 @@ import 'package:get/get.dart';
 class FaceDetectionService extends GetxService {
   late final FaceDetector _accurateDetector;
   late final FaceDetector _streamDetector;
+  late final FaceDetector _multiFaceDetector;
 
   @override
   void onInit() {
@@ -32,6 +33,17 @@ class FaceDetectionService extends GetxService {
         performanceMode: FaceDetectorMode.fast,
       ),
     );
+
+    // Fast multi-face detector tuned for 1-2m group distances.
+    _multiFaceDetector = FaceDetector(
+      options: FaceDetectorOptions(
+        enableClassification: false,
+        enableLandmarks: false,
+        enableTracking: true,
+        minFaceSize: 0.06,
+        performanceMode: FaceDetectorMode.fast,
+      ),
+    );
   }
 
   /// Detects faces in a saved photo file (used during registration and final verification).
@@ -43,6 +55,11 @@ class FaceDetectionService extends GetxService {
   /// Detects faces in a live camera frame (used during real-time alignment & liveness).
   Future<List<Face>> detectFromInputImage(InputImage inputImage) {
     return _streamDetector.processImage(inputImage);
+  }
+
+  /// Detects multiple faces in a live camera frame for real-time multi-face recognition.
+  Future<List<Face>> detectMultiFacesFromInputImage(InputImage inputImage) {
+    return _multiFaceDetector.processImage(inputImage);
   }
 
   /// Checks whether the detected [face] is well-sized, unclipped, and facing straight.
@@ -104,6 +121,7 @@ class FaceDetectionService extends GetxService {
   void onClose() {
     _accurateDetector.close();
     _streamDetector.close();
+    _multiFaceDetector.close();
     super.onClose();
   }
 }
