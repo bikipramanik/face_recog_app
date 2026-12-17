@@ -22,25 +22,32 @@ class LocalFaceStorageService extends GetxService {
     final dbPath = '$dbDir/$_dbName';
     return openDatabase(
       dbPath,
-      version: 1,
+      version: 2,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE $_tableName (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
             embedding TEXT NOT NULL,
+            embeddings TEXT,
             photo_path TEXT NOT NULL,
             created_at TEXT NOT NULL
           )
         ''');
       },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute('ALTER TABLE $_tableName ADD COLUMN embeddings TEXT');
+        }
+      },
     );
   }
 
-  /// Persists the face image to app documents and saves the embedding in SQLite.
+  /// Persists the face image to app documents and saves the embedding(s) in SQLite.
   Future<RegisteredFace> saveFace({
     required String name,
     required List<double> embedding,
+    List<List<double>>? embeddings,
     required String sourceImagePath,
   }) async {
     final db = await database;
@@ -57,6 +64,7 @@ class LocalFaceStorageService extends GetxService {
     final record = RegisteredFace(
       name: name.trim(),
       embedding: embedding,
+      embeddings: embeddings ?? [embedding],
       photoPath: savedPath,
       createdAt: DateTime.now(),
     );
@@ -66,6 +74,7 @@ class LocalFaceStorageService extends GetxService {
       id: id,
       name: record.name,
       embedding: record.embedding,
+      embeddings: record.embeddings,
       photoPath: record.photoPath,
       createdAt: record.createdAt,
     );

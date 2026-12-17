@@ -5,48 +5,96 @@ import 'package:get/get.dart';
 
 /// Service that wraps Google ML Kit Face Detection for both still photos and live camera frames.
 class FaceDetectionService extends GetxService {
-  late final FaceDetector _detector;
+  late final FaceDetector _accurateDetector;
+  late final FaceDetector _streamDetector;
 
   @override
   void onInit() {
     super.onInit();
-    // Configure ML Kit face detector with the features needed for registration and liveness
-    _detector = FaceDetector(
+    // Accurate detector for still photos (registration & final verification crop).
+    _accurateDetector = FaceDetector(
       options: FaceDetectorOptions(
-        enableClassification: true, // Gives eye-open and smiling probabilities (used for blink liveness)
-        enableLandmarks: true, // Detects eye, nose, and mouth positions
-        enableTracking: true, // Assigns a tracking ID to follow the same face across live frames
-        minFaceSize: 0.15, // Ignore tiny background faces smaller than 15% of image width
-        performanceMode: FaceDetectorMode.accurate, // Prioritize accuracy over raw speed
+        enableClassification: true,
+        enableLandmarks: true,
+        enableTracking: true,
+        minFaceSize: 0.15,
+        performanceMode: FaceDetectorMode.accurate,
+      ),
+    );
+
+    // Fast detector for live stream alignment and active liveness.
+    _streamDetector = FaceDetector(
+      options: FaceDetectorOptions(
+        enableClassification: true,
+        enableLandmarks: false,
+        enableTracking: true,
+        minFaceSize: 0.20,
+        performanceMode: FaceDetectorMode.fast,
       ),
     );
   }
 
-  /// Detects faces in a saved photo file (used during registration).
+  /// Detects faces in a saved photo file (used during registration and final verification).
   Future<List<Face>> detectFromFile(String filePath) {
     final inputImage = InputImage.fromFilePath(filePath);
-    return _detector.processImage(inputImage);
+    return _accurateDetector.processImage(inputImage);
   }
 
-  /// Detects faces in a live camera frame (used during real-time verification).
+  /// Detects faces in a live camera frame (used during real-time alignment & liveness).
   Future<List<Face>> detectFromInputImage(InputImage inputImage) {
-    return _detector.processImage(inputImage);
+    return _streamDetector.processImage(inputImage);
   }
 
-  /// Checks whether the detected [face] is close enough and facing straight at the camera.
-  /// Returns an error message if quality is poor, or `null` if the face passes.
+  /// Checks whether the detected [face] is well-sized, unclipped, and facing straight.
+  /// Returns a user-facing guidance message if quality is poor, or `null` if it passes.
   String? validateFaceQuality(Face face, Size imageSize) {
-    // Reject faces that are too small/far away (less than 22% of the image width)
+    return validateFaceQualityForPose(
+      face,
+      imageSize,
+      minYaw: -18,
+      maxYaw: 18,
+    );
+  }
+
+  /// Checks face size, edge clipping, pitch/roll, and whether yaw falls within [minYaw, maxYaw].
+  String? validateFaceQualityForPose(
+    Face face,
+    Size imageSize, {
+    required double minYaw,
+    required double maxYaw,
+    String? yawErrorMessage,
+  }) {
     final box = face.boundingBox;
-    if (box.width < imageSize.width * 0.22) {
+    if (box.width < imageSize.width * 0.24) {
       return 'Move closer so your face fills the guide.';
     }
+    if (box.width > imageSize.width * 0.85) {
+      return 'Move slightly further back from the camera.';
+    }
 
-    // Check head rotation: Y = turning head left/right (yaw), Z = tilting head sideways (roll)
-    final yaw = (face.headEulerAngleY ?? 0).abs();
+    // Reject partially visible faces clipped by the frame edges.
+    final marginX = imageSize.width * 0.02;
+    final marginY = imageSize.height * 0.02;
+    if (box.left < marginX ||
+        box.top < marginY ||
+        box.right > imageSize.width - marginX ||
+        box.bottom > imageSize.height - marginY) {
+      return 'Center your entire face inside the oval.';
+    }
+
+    // Check head pose: pitch (X), roll (Z), and yaw (Y).
+    final pitch = (face.headEulerAngleX ?? 0).abs();
     final roll = (face.headEulerAngleZ ?? 0).abs();
-    if (yaw > 20 || roll > 18) {
-      return 'Look straight at the camera.';
+    if (pitch > 18 || roll > 15) {
+      return 'Keep your head level and avoid tilting up or down.';
+    }
+
+    final yaw = face.headEulerAngleY;
+    if (yaw == null) {
+      return 'Could not measure head angle. Hold steady in good lighting.';
+    }
+    if (yaw < minYaw || yaw > maxYaw) {
+      return yawErrorMessage ?? 'Look straight at the camera.';
     }
 
     return null;
@@ -54,8 +102,8 @@ class FaceDetectionService extends GetxService {
 
   @override
   void onClose() {
-    // Release native ML Kit detector resources when the service is disposed
-    _detector.close();
+    _accurateDetector.close();
+    _streamDetector.close();
     super.onClose();
   }
 }

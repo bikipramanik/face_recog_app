@@ -27,6 +27,9 @@ void main() {
 void _initServices() {
   Get.put(LocalFaceStorageService(), permanent: true);
   Get.put(FaceDetectionService(), permanent: true);
-  Get.put(FaceRecognitionService(), permanent: true);
-  Get.put(AntiSpoofService(), permanent: true);
+  final faceRecog = Get.put(FaceRecognitionService(), permanent: true);
+  final antiSpoof = Get.put(AntiSpoofService(), permanent: true);
+  // Warm up TFLite interpreters in the background so first capture/verify has no load stall.
+  faceRecog.ensureLoaded();
+  antiSpoof.ensureLoaded();
 }
