@@ -1,12 +1,11 @@
 import 'dart:io';
 
-import 'package:camera/camera.dart';
-import 'package:flutter/material.dart';
-import 'package:get/get.dart';
 import 'package:face_recog_app/app/core/constants/app_colors.dart';
 import 'package:face_recog_app/app/modules/register/controllers/register_controller.dart';
-import 'package:face_recog_app/app/widgets/capture_button.dart';
-import 'package:face_recog_app/app/widgets/face_guide_overlay.dart';
+import 'package:face_recog_app/app/widgets/face_id_circle_viewport.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:get/get.dart';
 
 class RegisterView extends GetView<RegisterController> {
   const RegisterView({super.key});
@@ -52,6 +51,7 @@ class RegisterView extends GetView<RegisterController> {
 
     if (result == null) {
       await controller.discardAllCapturedSamples();
+      await controller.startGuidanceStream();
       return;
     }
 
@@ -118,339 +118,485 @@ class RegisterView extends GetView<RegisterController> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: Obx(() {
-        if (controller.errorMessage.value != null) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24.0),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF0D1015),
+        body: SafeArea(
+          child: Stack(
+            children: [
+              Column(
                 children: [
-                  const Icon(
-                    Icons.videocam_off_rounded,
-                    color: AppColors.error,
-                    size: 56,
+                  _buildTopHud(),
+                  const SizedBox(height: 10),
+                  _buildTimelineStepper(),
+                  const SizedBox(height: 12),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Obx(
+                          () => FaceIdCircleViewport(
+                            cameraController: controller.cameraController,
+                            isCameraInitialized:
+                                controller.isCameraInitialized.value,
+                            errorMessage: controller.errorMessage.value,
+                            onRetryCamera: controller.initCameras,
+                            isReady: controller.isPoseReady.value,
+                            isScanning: controller.isCapturing.value ||
+                                controller.isSubmitting.value,
+                            isComplete: controller.allStepsCaptured,
+                            statusBadgeText: controller.isPoseReady.value
+                                ? 'Pose Ready'
+                                : 'Position Face',
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          child: _buildStudioPoseCard(),
+                        ),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
+                  _buildBottomControlDock(context),
+                ],
+              ),
+              Obx(() {
+                if (!controller.isSubmitting.value) {
+                  return const SizedBox.shrink();
+                }
+                return Container(
+                  color: Colors.black54,
+                  child: const Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircularProgressIndicator(color: AppColors.primary),
+                        SizedBox(height: 14),
+                        Text(
+                          'Validating face & extracting embedding...',
+                          style: TextStyle(
+                            color: AppColors.textLight,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopHud() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: Row(
+        children: [
+          _buildGlassIconBtn(
+            icon: Icons.close_rounded,
+            tooltip: 'Close Camera',
+            onTap: () async {
+              await controller.discardAllCapturedSamples();
+              Get.back();
+            },
+          ),
+          const SizedBox(width: 12),
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Register Face',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+                SizedBox(height: 2),
+                Text(
+                  '3-Pose On-Device Enrollment',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Colors.white70,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Obx(() {
+            if (!controller.isCameraInitialized.value) {
+              return const SizedBox.shrink();
+            }
+            return Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: _buildGlassIconBtn(
+                icon: Icons.cameraswitch_rounded,
+                tooltip: 'Switch Camera',
+                onTap: controller.switchCamera,
+              ),
+            );
+          }),
+          _buildGlassIconBtn(
+            icon: Icons.refresh_rounded,
+            tooltip: 'Reset Poses',
+            onTap: () async {
+              await controller.discardAllCapturedSamples();
+              await controller.startGuidanceStream();
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGlassIconBtn({
+    required IconData icon,
+    required VoidCallback onTap,
+    required String tooltip,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.10),
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+          ),
+          child: Icon(icon, size: 19, color: Colors.white),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTimelineStepper() {
+    return Obx(() {
+      final active = controller.currentStep.value;
+      final complete = controller.allStepsCaptured;
+      final steps = RegisterPoseStep.values;
+
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Row(
+          children: List.generate(steps.length * 2 - 1, (index) {
+            if (index.isOdd) {
+              final leftStep = steps[index ~/ 2];
+              final leftDone = controller.capturedSamples.containsKey(leftStep);
+              return Expanded(
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 250),
+                  height: 2.5,
+                  margin: const EdgeInsets.symmetric(horizontal: 6),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(2),
+                    color: leftDone
+                        ? const Color(0xFF22C55E)
+                        : Colors.white.withValues(alpha: 0.16),
+                  ),
+                ),
+              );
+            }
+
+            final step = steps[index ~/ 2];
+            final done = controller.capturedSamples.containsKey(step);
+            final isSelected = active == step && !complete;
+
+            return GestureDetector(
+              onTap: () => controller.prepareRetakeStep(step),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 220),
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: done
+                          ? const Color(0xFF16A34A)
+                          : (isSelected
+                              ? AppColors.primaryDark
+                              : Colors.white.withValues(alpha: 0.1)),
+                      border: Border.all(
+                        color: done
+                            ? const Color(0xFF4ADE80)
+                            : (isSelected
+                                ? AppColors.primaryLight
+                                : Colors.white.withValues(alpha: 0.22)),
+                        width: isSelected ? 2 : 1,
+                      ),
+                    ),
+                    child: Icon(
+                      done ? Icons.check_rounded : _stepIcon(step),
+                      size: 16,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
                   Text(
-                    controller.errorMessage.value!,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: AppColors.textLight,
-                      fontSize: 15,
+                    _stepShortLabel(step),
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: isSelected || done
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                      color: done
+                          ? const Color(0xFF4ADE80)
+                          : (isSelected
+                              ? AppColors.primaryLight
+                              : Colors.white60),
                     ),
                   ),
-                  const SizedBox(height: 20),
-                  ElevatedButton(
-                    onPressed: controller.initCameras,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primary,
-                      foregroundColor: Colors.white,
+                ],
+              ),
+            );
+          }),
+        ),
+      );
+    });
+  }
+
+  Widget _buildStudioPoseCard() {
+    return Obx(() {
+      final step = controller.currentStep.value;
+      final complete = controller.allStepsCaptured;
+      final ready = controller.isPoseReady.value;
+      final status = controller.stepStatusText.value;
+
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: const Color(0xFF171B22),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: (complete || ready)
+                ? const Color(0xFF22C55E).withValues(alpha: 0.45)
+                : Colors.white.withValues(alpha: 0.12),
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: (complete || ready)
+                    ? const Color(0xFF16A34A)
+                    : AppColors.primaryDark,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                complete ? Icons.check_rounded : _stepIcon(step),
+                color: Colors.white,
+                size: 18,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    complete
+                        ? 'All 3 Poses Captured'
+                        : controller.stepHeaderText(step),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
                     ),
-                    child: const Text("Retry"),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    status,
+                    style: TextStyle(
+                      color: ready
+                          ? const Color(0xFF4ADE80)
+                          : Colors.white.withValues(alpha: 0.72),
+                      fontSize: 12,
+                      fontWeight: ready ? FontWeight.w600 : FontWeight.normal,
+                    ),
                   ),
                 ],
               ),
             ),
+          ],
+        ),
+      );
+    });
+  }
+
+  Widget _buildBottomControlDock(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF171B22),
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+      ),
+      child: Obx(() {
+        final complete = controller.allStepsCaptured;
+        final capturing = controller.isCapturing.value;
+        final submitting = controller.isSubmitting.value;
+        final ready = controller.isPoseReady.value;
+        final step = controller.currentStep.value;
+        final count = controller.capturedSamples.length;
+        final busy = capturing || submitting;
+
+        if (complete) {
+          return SizedBox(
+            width: double.infinity,
+            height: 50,
+            child: ElevatedButton.icon(
+              onPressed: busy ? null : () => _showConfirmationDialog(context),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF16A34A),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+              ),
+              icon: const Icon(Icons.verified_user_rounded, size: 20),
+              label: const Text(
+                'Review & Save Registration',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+              ),
+            ),
           );
         }
 
-        if (!controller.isCameraInitialized.value ||
-            controller.cameraController == null) {
-          return const Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
+        return Row(
+          children: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                CircularProgressIndicator(color: AppColors.primary),
-                SizedBox(height: 16),
                 Text(
-                  "Opening camera...",
-                  style: TextStyle(color: AppColors.textMuted, fontSize: 16),
+                  '$count / 3',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                  ),
+                ),
+                Text(
+                  'Poses',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: Colors.white.withValues(alpha: 0.6),
+                  ),
                 ),
               ],
             ),
-          );
-        }
-
-        final cameraController = controller.cameraController!;
-        final cameraValue = cameraController.value;
-
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            // 1. Live Camera Preview
-            ClipRect(
-              child: SizedBox.expand(
-                child: FittedBox(
-                  fit: BoxFit.cover,
-                  child: SizedBox(
-                    width: cameraValue.previewSize?.height ??
-                        MediaQuery.sizeOf(context).width,
-                    height: cameraValue.previewSize?.width ??
-                        MediaQuery.sizeOf(context).height,
-                    child: CameraPreview(cameraController),
+            const Spacer(),
+            GestureDetector(
+              onTap: busy ? null : () => _handleCapture(context),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                width: 64,
+                height: 64,
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: ready
+                        ? const Color(0xFF22C55E)
+                        : AppColors.primaryLight.withValues(alpha: 0.65),
+                    width: 3,
                   ),
+                ),
+                child: Container(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: ready
+                          ? const [Color(0xFF22C55E), Color(0xFF16A34A)]
+                          : const [AppColors.primary, AppColors.primaryDark],
+                    ),
+                  ),
+                  child: busy
+                      ? const Padding(
+                          padding: EdgeInsets.all(16),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.5,
+                            color: Colors.white,
+                          ),
+                        )
+                      : Icon(
+                          _stepIcon(step),
+                          color: Colors.white,
+                          size: 26,
+                        ),
                 ),
               ),
             ),
-
-            // 2. Oval Face Guide Overlay
-            const FaceGuideOverlay(),
-
-            // 3. Top Action Bar + Step Progress Banner
-            SafeArea(
-              child: Align(
-                alignment: Alignment.topCenter,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16.0,
-                    vertical: 8.0,
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          IconButton(
-                            style: IconButton.styleFrom(
-                              backgroundColor: Colors.black45,
-                              shape: const CircleBorder(),
-                            ),
-                            icon: const Icon(
-                              Icons.arrow_back_ios_new_rounded,
-                              color: Colors.white,
-                              size: 20,
-                            ),
-                            onPressed: () async {
-                              await controller.discardAllCapturedSamples();
-                              Get.back();
-                            },
-                          ),
-                          const Text(
-                            "Register Face",
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                              shadows: [
-                                Shadow(
-                                  color: Colors.black87,
-                                  blurRadius: 8,
-                                ),
-                              ],
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: "Switch Camera",
-                            style: IconButton.styleFrom(
-                              backgroundColor: Colors.black45,
-                              shape: const CircleBorder(),
-                            ),
-                            icon: const Icon(
-                              Icons.cameraswitch_rounded,
-                              color: Colors.white,
-                              size: 24,
-                            ),
-                            onPressed: controller.switchCamera,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      _StepProgressBanner(controller: controller),
-                    ],
-                  ),
+            const Spacer(),
+            TextButton.icon(
+              onPressed: busy ? null : () => _handleGalleryPick(context),
+              style: TextButton.styleFrom(
+                backgroundColor: Colors.white.withValues(alpha: 0.08),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
                 ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              icon: const Icon(
+                Icons.photo_library_outlined,
+                size: 16,
+                color: AppColors.primaryLight,
+              ),
+              label: const Text(
+                'Gallery',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
               ),
             ),
-
-            // 4. Bottom Controls: Manual Capture + Optional Gallery Upload
-            SafeArea(
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 24.0),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      CaptureButton(
-                        isCapturing: controller.isCapturing.value ||
-                            controller.isSubmitting.value,
-                        label: _captureLabel(controller.currentStep.value),
-                        onTap: () => _handleCapture(context),
-                      ),
-                      const SizedBox(height: 10),
-                      TextButton.icon(
-                        onPressed: (controller.isCapturing.value ||
-                                controller.isSubmitting.value)
-                            ? null
-                            : () => _handleGalleryPick(context),
-                        style: TextButton.styleFrom(
-                          backgroundColor: Colors.black54,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 8,
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(20),
-                            side: const BorderSide(color: Colors.white24),
-                          ),
-                        ),
-                        icon: const Icon(
-                          Icons.photo_library_outlined,
-                          size: 18,
-                          color: AppColors.primaryLight,
-                        ),
-                        label: const Text(
-                          'Upload from Gallery',
-                          style: TextStyle(fontSize: 13),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-
-            if (controller.isSubmitting.value)
-              Container(
-                color: Colors.black54,
-                child: const Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      CircularProgressIndicator(color: AppColors.primary),
-                      SizedBox(height: 14),
-                      Text(
-                        'Checking face & saving locally...',
-                        style: TextStyle(
-                          color: AppColors.textLight,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
           ],
         );
       }),
     );
   }
 
-  String _captureLabel(RegisterPoseStep step) {
+  IconData _stepIcon(RegisterPoseStep step) {
     switch (step) {
       case RegisterPoseStep.front:
-        return 'Capture Front (1/3)';
+        return Icons.center_focus_strong_rounded;
       case RegisterPoseStep.left:
-        return 'Capture Left (2/3)';
+        return Icons.turn_slight_left_rounded;
       case RegisterPoseStep.right:
-        return 'Capture Right (3/3)';
+        return Icons.turn_slight_right_rounded;
     }
   }
-}
 
-class _StepProgressBanner extends StatelessWidget {
-  final RegisterController controller;
-
-  const _StepProgressBanner({required this.controller});
-
-  @override
-  Widget build(BuildContext context) {
-    final step = controller.currentStep.value;
-    final completed = controller.capturedSamples;
-    final isReady = controller.isPoseReady.value;
-    final liveMessage = controller.stepStatusText.value;
-
-    IconData stepIcon;
+  String _stepShortLabel(RegisterPoseStep step) {
     switch (step) {
       case RegisterPoseStep.front:
-        stepIcon = Icons.center_focus_strong_rounded;
-        break;
+        return 'Front';
       case RegisterPoseStep.left:
-        stepIcon = Icons.turn_slight_left_rounded;
-        break;
+        return 'Left';
       case RegisterPoseStep.right:
-        stepIcon = Icons.turn_slight_right_rounded;
-        break;
+        return 'Right';
     }
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.65),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: isReady ? AppColors.success : Colors.white12,
-          width: isReady ? 1.5 : 1.0,
-        ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Icon(
-                isReady ? Icons.check_circle_outline_rounded : stepIcon,
-                color: isReady ? AppColors.success : AppColors.primaryLight,
-                size: 22,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  controller.stepHeaderText(step),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Text(
-              liveMessage,
-              style: TextStyle(
-                color: isReady ? AppColors.success : AppColors.textMuted,
-                fontSize: 13,
-                fontWeight: isReady ? FontWeight.w600 : FontWeight.normal,
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: RegisterPoseStep.values.map((s) {
-              final isDone = completed.containsKey(s);
-              final isCurrent = s == step;
-              return Expanded(
-                child: Container(
-                  height: 5,
-                  margin: EdgeInsets.only(
-                    right: s == RegisterPoseStep.right ? 0 : 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isDone
-                        ? AppColors.success
-                        : isCurrent
-                            ? AppColors.primary
-                            : Colors.white24,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-        ],
-      ),
-    );
   }
 }
 
