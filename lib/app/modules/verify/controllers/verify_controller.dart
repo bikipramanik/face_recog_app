@@ -219,7 +219,9 @@ class VerifyController extends GetxController {
     _isProcessingFrame = false;
   }
 
+  /// Processes each live camera frame for face alignment and active liveness.
   Future<void> _onCameraFrame(CameraImage cameraImage) async {
+    // Skip frames if streaming stopped, another frame is in flight, or not actively verifying.
     if (!_isStreaming || _isProcessingFrame) return;
     if (stage.value == VerifyStage.idle ||
         stage.value == VerifyStage.completed) {
@@ -228,6 +230,7 @@ class VerifyController extends GetxController {
 
     _isProcessingFrame = true;
     try {
+      // Convert the raw camera frame into an ML Kit InputImage and detect faces.
       final camera = _cameras[_selectedCameraIndex];
       final inputImage = ImageUtils.cameraImageToInputImage(
         cameraImage,
@@ -238,6 +241,7 @@ class VerifyController extends GetxController {
       final faces = await _faceDetection.detectFromInputImage(inputImage);
       if (!_isStreaming) return;
 
+      // Require exactly one face in frame before advancing.
       if (faces.isEmpty) {
         stage.value = VerifyStage.aligning;
         statusText.value = 'No face detected. Look into the oval.';
@@ -253,6 +257,7 @@ class VerifyController extends GetxController {
       final imageSize = inputImage.metadata?.size ??
           Size(cameraImage.width.toDouble(), cameraImage.height.toDouble());
 
+      // Stage 1: Ensure the face is properly centered, sized, and clear.
       if (stage.value == VerifyStage.aligning) {
         final qualityError = _faceDetection.validateFaceQuality(face, imageSize);
         if (qualityError != null) {
@@ -267,6 +272,7 @@ class VerifyController extends GetxController {
         return;
       }
 
+      // Stage 2: Wait for the user to complete the blink or head-turn challenge.
       if (stage.value == VerifyStage.livenessChallenge) {
         final passed = _checkActiveLiveness(face);
         if (!passed) return;
@@ -275,6 +281,7 @@ class VerifyController extends GetxController {
         stage.value = VerifyStage.antiSpoofAndMatch;
         statusText.value = 'Liveness passed! Capturing photo to verify...';
 
+        // Stop streaming, snap a high-res photo, and run anti-spoof + 1:N matching.
         await _captureAndVerify();
         return;
       }
@@ -323,6 +330,7 @@ class VerifyController extends GetxController {
   /// Stops the live stream, snaps a high-res photo (matching the Register pipeline),
   /// and runs anti-spoof + 1-to-N embedding comparison.
   Future<void> _captureAndVerify() async {
+    // Stop live frame streaming before taking a still photo.
     await stopVerificationStream();
 
     final controller = cameraController;
@@ -339,6 +347,7 @@ class VerifyController extends GetxController {
 
     XFile? captured;
     try {
+      // Snap a high-res photo and verify exactly one face is present.
       captured = await controller.takePicture();
       final faces = await _faceDetection.detectFromFile(captured.path);
       if (faces.isEmpty) {
@@ -362,6 +371,7 @@ class VerifyController extends GetxController {
         return;
       }
 
+      // Decode, fix EXIF orientation, and crop the face on a background isolate.
       final imagePath = captured.path;
       final faceBox = faces.first.boundingBox;
       final processed = await Isolate.run(() {
@@ -385,6 +395,7 @@ class VerifyController extends GetxController {
 
       debugPrint('✂️[Verify] Cropped live face: ${processed.width}x${processed.height}');
 
+      // Run passive anti-spoof check to reject photos, screens, or masks.
       final spoofResult = await _antiSpoof.checkLiveness(processed);
       debugPrint('🛡️[Verify] Anti-spoof: isReal=${spoofResult.isReal}, score=${spoofResult.spoofScore}');
       if (!spoofResult.isReal) {
@@ -400,6 +411,7 @@ class VerifyController extends GetxController {
         return;
       }
 
+      // Extract the live face embedding and find the closest registered match (1:N).
       final liveEmbedding = await _faceRecognition.extractEmbedding(processed);
 
       RegisteredFace? bestMatch;
@@ -416,6 +428,7 @@ class VerifyController extends GetxController {
         }
       }
 
+      // Accept the match only if the top similarity meets the threshold.
       final isMatch = bestMatch != null &&
           bestSimilarity >= FaceRecognitionService.matchThreshold;
       debugPrint(
@@ -435,6 +448,7 @@ class VerifyController extends GetxController {
         ),
       );
     } finally {
+      // Always delete the temporary captured image file.
       if (captured != null) {
         try {
           final file = File(captured.path);
