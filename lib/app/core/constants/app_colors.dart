@@ -12,6 +12,7 @@ class AppColors {
 
   static const Color registerCard = Colors.orange;
   static const Color verifyCard = Colors.lightBlueAccent;
+  static const Color multiFaceCard = Color(0xFF26A69A);
 
   static const Color textLight = Colors.white;
   static const Color textMuted = Colors.white70;

@@ -6,6 +6,7 @@ abstract class Routes {
   static const HOME = _Paths.HOME;
   static const REGISTER = _Paths.REGISTER;
   static const VERIFY = _Paths.VERIFY;
+  static const MULTI_FACE = _Paths.MULTI_FACE;
 }
 
 abstract class _Paths {
@@ -13,4 +14,5 @@ abstract class _Paths {
   static const HOME = '/home';
   static const REGISTER = '/register';
   static const VERIFY = '/verify';
+  static const MULTI_FACE = '/multi-face';
 }

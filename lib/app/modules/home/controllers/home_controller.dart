@@ -94,4 +94,11 @@ class HomeController extends GetxController {
       Get.toNamed(Routes.VERIFY);
     }
   }
+
+  Future<void> goToMultiFace() async {
+    final granted = await CameraPermissionHelper.requestCameraPermission();
+    if (granted) {
+      Get.toNamed(Routes.MULTI_FACE);
+    }
+  }
 }

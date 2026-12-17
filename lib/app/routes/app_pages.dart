@@ -2,6 +2,8 @@ import 'package:get/get.dart';
 
 import '../modules/home/bindings/home_binding.dart';
 import '../modules/home/views/home_view.dart';
+import '../modules/multi_face/bindings/multi_face_binding.dart';
+import '../modules/multi_face/views/multi_face_view.dart';
 import '../modules/register/bindings/register_binding.dart';
 import '../modules/register/views/register_view.dart';
 import '../modules/verify/bindings/verify_binding.dart';
@@ -29,6 +31,11 @@ class AppPages {
       name: _Paths.VERIFY,
       page: () => const VerifyView(),
       binding: VerifyBinding(),
+    ),
+    GetPage(
+      name: _Paths.MULTI_FACE,
+      page: () => const MultiFaceView(),
+      binding: MultiFaceBinding(),
     ),
   ];
 }

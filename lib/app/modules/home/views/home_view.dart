@@ -178,27 +178,103 @@ class HomeView extends GetView<HomeController> {
                 const SizedBox(height: 20),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  child: Column(
                     children: [
-                      HomeActionCard(
-                        label: "Register",
-                        icon: Icons.camera_alt_rounded,
-                        backgroundColor: AppColors.registerCard,
-                        onTap: controller.goToRegister,
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: [
+                          HomeActionCard(
+                            label: "Register",
+                            icon: Icons.camera_alt_rounded,
+                            backgroundColor: AppColors.registerCard,
+                            onTap: controller.goToRegister,
+                          ),
+                          HomeActionCard(
+                            label: "Verify",
+                            icon: Icons.face_rounded,
+                            backgroundColor: AppColors.verifyCard,
+                            onTap: controller.goToVerify,
+                          ),
+                        ],
                       ),
-                      HomeActionCard(
-                        label: "Verify",
-                        icon: Icons.face_rounded,
-                        backgroundColor: AppColors.verifyCard,
-                        onTap: controller.goToVerify,
-                      ),
+                      const SizedBox(height: 20),
+                      _MultiFaceActionTile(onTap: controller.goToMultiFace),
                     ],
                   ),
                 ),
                 const SizedBox(height: 24),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MultiFaceActionTile extends StatelessWidget {
+  final VoidCallback onTap;
+
+  const _MultiFaceActionTile({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8.0),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+          decoration: BoxDecoration(
+            color: AppColors.multiFaceCard,
+            borderRadius: BorderRadius.circular(20),
+            boxShadow: [
+              BoxShadow(
+                color: AppColors.multiFaceCard.withValues(alpha: 0.35),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: const Row(
+            children: [
+              Icon(
+                Icons.groups_rounded,
+                size: 40,
+                color: Colors.white,
+              ),
+              SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      "Multi Face Recognition",
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 18,
+                        color: Colors.white,
+                      ),
+                    ),
+                    SizedBox(height: 2),
+                    Text(
+                      "Detect & recognize multiple faces at once",
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: Colors.white70,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.arrow_forward_ios_rounded,
+                size: 18,
+                color: Colors.white,
+              ),
+            ],
           ),
         ),
       ),
