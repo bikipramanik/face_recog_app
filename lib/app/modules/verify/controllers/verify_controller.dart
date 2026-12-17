@@ -15,11 +15,6 @@ import 'package:get/get.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:image/image.dart' as img;
 
-enum VerifyMode {
-  oneToOne,
-  oneToMany,
-}
-
 enum VerifyStage {
   idle,
   aligning,
@@ -57,10 +52,8 @@ class VerifyController extends GetxController {
   final errorMessage = RxnString();
 
   final registeredFaces = <RegisteredFace>[].obs;
-  final selectedFace = Rxn<RegisteredFace>();
-  final verifyMode = VerifyMode.oneToOne.obs;
   final stage = VerifyStage.idle.obs;
-  final statusText = 'Select a profile and tap Start Verification'.obs;
+  final statusText = 'Tap Start Verification'.obs;
   final verifyResult = Rxn<VerifyResult>();
 
   final _storage = Get.find<LocalFaceStorageService>();
@@ -87,37 +80,17 @@ class VerifyController extends GetxController {
   Future<void> loadRegisteredFaces() async {
     final faces = await _storage.getAllFaces();
     registeredFaces.assignAll(faces);
-    if (faces.isNotEmpty && selectedFace.value == null) {
-      selectedFace.value = faces.first;
-    }
     if (stage.value == VerifyStage.idle) {
       statusText.value = _idleStatusText();
     }
-    debugPrint('📋[Verify] Loaded ${faces.length} registered face(s). Selected: ${selectedFace.value?.name}');
-  }
-
-  void selectFace(RegisteredFace face) {
-    selectedFace.value = face;
-    resetVerification();
-  }
-
-  void setVerifyMode(VerifyMode mode) {
-    if (verifyMode.value == mode) return;
-    verifyMode.value = mode;
-    resetVerification();
+    debugPrint('📋[Verify] Loaded ${faces.length} registered face(s).');
   }
 
   String _idleStatusText() {
     if (registeredFaces.isEmpty) {
       return 'Register a face first to verify';
     }
-    if (verifyMode.value == VerifyMode.oneToMany) {
-      return 'Tap Start to identify across ${registeredFaces.length} face(s)';
-    }
-    final name = selectedFace.value?.name;
-    return name == null
-        ? 'Select a profile and tap Start Verification'
-        : 'Tap Start to verify $name';
+    return 'Tap Start to identify across ${registeredFaces.length} face(s)';
   }
 
   Future<void> initCameras() async {
@@ -188,11 +161,10 @@ class VerifyController extends GetxController {
   }
 
   Future<void> startVerification() async {
-    if (registeredFaces.isEmpty ||
-        (verifyMode.value == VerifyMode.oneToOne && selectedFace.value == null)) {
+    if (registeredFaces.isEmpty) {
       Get.snackbar(
-        'No Profile Selected',
-        'Please register or select a person to verify.',
+        'No Registered Faces',
+        'Please register a face first to verify.',
         snackPosition: SnackPosition.BOTTOM,
         backgroundColor: AppColors.error,
         colorText: Colors.white,
@@ -210,10 +182,9 @@ class VerifyController extends GetxController {
     stage.value = VerifyStage.aligning;
     statusText.value = 'Position your face inside the oval';
     _isStreaming = true;
-    final modeDesc = verifyMode.value == VerifyMode.oneToOne
-        ? '1-to-1 for ${selectedFace.value!.name}'
-        : '1-to-N across ${registeredFaces.length} face(s)';
-    debugPrint('🔍[Verify] Started $modeDesc (challenge: ${_challenge.name})');
+    debugPrint(
+      '🔍[Verify] Started 1-to-N across ${registeredFaces.length} face(s) (challenge: ${_challenge.name})',
+    );
 
     await controller.startImageStream(_onCameraFrame);
   }
@@ -350,7 +321,7 @@ class VerifyController extends GetxController {
   }
 
   /// Stops the live stream, snaps a high-res photo (matching the Register pipeline),
-  /// and runs anti-spoof + 1-to-1 embedding comparison.
+  /// and runs anti-spoof + 1-to-N embedding comparison.
   Future<void> _captureAndVerify() async {
     await stopVerificationStream();
 
@@ -431,65 +402,38 @@ class VerifyController extends GetxController {
 
       final liveEmbedding = await _faceRecognition.extractEmbedding(processed);
 
-      if (verifyMode.value == VerifyMode.oneToOne) {
-        final target = selectedFace.value;
-        if (target == null) return;
+      RegisteredFace? bestMatch;
+      double bestSimilarity = -1.0;
 
+      for (final candidate in registeredFaces) {
         final similarity = _faceRecognition.cosineSimilarity(
           liveEmbedding,
-          target.embedding,
+          candidate.embedding,
         );
-        final isMatch = similarity >= FaceRecognitionService.matchThreshold;
-        debugPrint(
-          isMatch
-              ? '✅✅[Verify 1:1] MATCHED ${target.name} (similarity=${similarity.toStringAsFixed(4)})'
-              : '❌❌[Verify 1:1] MISMATCH for ${target.name} (similarity=${similarity.toStringAsFixed(4)}, threshold=${FaceRecognitionService.matchThreshold})',
-        );
-
-        await _finishWithResult(
-          VerifyResult(
-            isSuccess: isMatch,
-            title: isMatch ? 'Verified: ${target.name}' : 'Face Mismatch',
-            message: isMatch
-                ? 'Live person confirmed and matched ${target.name}.'
-                : 'Live check passed, but face did not match ${target.name}.',
-            similarity: similarity,
-          ),
-        );
-      } else {
-        RegisteredFace? bestMatch;
-        double bestSimilarity = -1.0;
-
-        for (final candidate in registeredFaces) {
-          final similarity = _faceRecognition.cosineSimilarity(
-            liveEmbedding,
-            candidate.embedding,
-          );
-          if (similarity > bestSimilarity) {
-            bestSimilarity = similarity;
-            bestMatch = candidate;
-          }
+        if (similarity > bestSimilarity) {
+          bestSimilarity = similarity;
+          bestMatch = candidate;
         }
-
-        final isMatch = bestMatch != null &&
-            bestSimilarity >= FaceRecognitionService.matchThreshold;
-        debugPrint(
-          isMatch
-              ? '✅✅[Verify 1:N] IDENTIFIED ${bestMatch.name} (similarity=${bestSimilarity.toStringAsFixed(4)})'
-              : '❌❌[Verify 1:N] NO MATCH (best=${bestMatch?.name}, similarity=${bestSimilarity.toStringAsFixed(4)}, threshold=${FaceRecognitionService.matchThreshold})',
-        );
-
-        await _finishWithResult(
-          VerifyResult(
-            isSuccess: isMatch,
-            title: isMatch ? 'Identified: ${bestMatch.name}' : 'No Match Found',
-            message: isMatch
-                ? 'Live person confirmed and matched ${bestMatch.name}.'
-                : 'Live check passed, but face did not match any of the ${registeredFaces.length} registered profile(s).',
-            similarity: bestMatch != null ? bestSimilarity : null,
-          ),
-        );
       }
+
+      final isMatch = bestMatch != null &&
+          bestSimilarity >= FaceRecognitionService.matchThreshold;
+      debugPrint(
+        isMatch
+            ? '✅✅[Verify 1:N] IDENTIFIED ${bestMatch.name} (similarity=${bestSimilarity.toStringAsFixed(4)})'
+            : '❌❌[Verify 1:N] NO MATCH (best=${bestMatch?.name}, similarity=${bestSimilarity.toStringAsFixed(4)}, threshold=${FaceRecognitionService.matchThreshold})',
+      );
+
+      await _finishWithResult(
+        VerifyResult(
+          isSuccess: isMatch,
+          title: isMatch ? 'Identified: ${bestMatch.name}' : 'No Match Found',
+          message: isMatch
+              ? 'Live person confirmed and matched ${bestMatch.name}.'
+              : 'Live check passed, but face did not match any of the ${registeredFaces.length} registered profile(s).',
+          similarity: bestMatch != null ? bestSimilarity : null,
+        ),
+      );
     } finally {
       if (captured != null) {
         try {

@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:camera/camera.dart';
 import 'package:face_recog_app/app/core/constants/app_colors.dart';
 import 'package:face_recog_app/app/modules/verify/controllers/verify_controller.dart';
@@ -10,120 +8,6 @@ import 'package:get/get.dart';
 
 class VerifyView extends GetView<VerifyController> {
   const VerifyView({super.key});
-
-  void _showProfilePicker(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: AppColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (_) {
-        return Obx(() {
-          final faces = controller.registeredFaces;
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Select Person to Verify (1-to-1)',
-                    style: TextStyle(
-                      color: AppColors.textLight,
-                      fontSize: 17,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Flexible(
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      itemCount: faces.length,
-                      separatorBuilder: (_, _) =>
-                          const Divider(color: Colors.white12, height: 1),
-                      itemBuilder: (_, index) {
-                        final face = faces[index];
-                        final isSelected =
-                            controller.selectedFace.value?.id == face.id;
-                        return ListTile(
-                          leading: CircleAvatar(
-                            backgroundColor: AppColors.primaryDark,
-                            backgroundImage: File(face.photoPath).existsSync()
-                                ? FileImage(File(face.photoPath))
-                                : null,
-                            child: File(face.photoPath).existsSync()
-                                ? null
-                                : const Icon(Icons.person, color: Colors.white),
-                          ),
-                          title: Text(
-                            face.name,
-                            style: const TextStyle(
-                              color: AppColors.textLight,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          trailing: isSelected
-                              ? const Icon(
-                                  Icons.check_circle,
-                                  color: AppColors.primary,
-                                )
-                              : null,
-                          onTap: () {
-                            controller.selectFace(face);
-                            Navigator.of(context).pop();
-                          },
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        });
-      },
-    );
-  }
-
-  Widget _buildModeOption({
-    required String label,
-    required IconData icon,
-    required bool isSelected,
-    required VoidCallback? onTap,
-  }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-        decoration: BoxDecoration(
-          color: isSelected ? AppColors.primary : Colors.transparent,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 16,
-              color: isSelected ? Colors.white : Colors.white70,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                color: isSelected ? Colors.white : Colors.white70,
-                fontSize: 13,
-                fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -187,11 +71,7 @@ class VerifyView extends GetView<VerifyController> {
         final cameraValue = cameraController.value;
         final stage = controller.stage.value;
         final result = controller.verifyResult.value;
-        final selected = controller.selectedFace.value;
-        final mode = controller.verifyMode.value;
         final hasRegistered = controller.registeredFaces.isNotEmpty;
-        final canChangeMode =
-            stage == VerifyStage.idle || stage == VerifyStage.completed;
 
         return Stack(
           fit: StackFit.expand,
@@ -215,7 +95,7 @@ class VerifyView extends GetView<VerifyController> {
             // 2. Oval Face Guide Overlay
             const FaceGuideOverlay(),
 
-            // 3. Top Bar + 1-to-1 Profile Selector
+            // 3. Top Bar + Registered Count Badge
             SafeArea(
               child: Align(
                 alignment: Alignment.topCenter,
@@ -272,9 +152,12 @@ class VerifyView extends GetView<VerifyController> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      if (hasRegistered) ...[
+                      if (hasRegistered)
                         Container(
-                          padding: const EdgeInsets.all(3),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 8,
+                          ),
                           decoration: BoxDecoration(
                             color: Colors.black54,
                             borderRadius: BorderRadius.circular(24),
@@ -283,102 +166,23 @@ class VerifyView extends GetView<VerifyController> {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              _buildModeOption(
-                                label: '1 : 1',
-                                icon: Icons.person_outline_rounded,
-                                isSelected: mode == VerifyMode.oneToOne,
-                                onTap: canChangeMode
-                                    ? () => controller
-                                        .setVerifyMode(VerifyMode.oneToOne)
-                                    : null,
+                              const Icon(
+                                Icons.people_alt_rounded,
+                                color: AppColors.primaryLight,
+                                size: 18,
                               ),
-                              _buildModeOption(
-                                label: '1 : N',
-                                icon: Icons.groups_outlined,
-                                isSelected: mode == VerifyMode.oneToMany,
-                                onTap: canChangeMode
-                                    ? () => controller
-                                        .setVerifyMode(VerifyMode.oneToMany)
-                                    : null,
+                              const SizedBox(width: 8),
+                              Text(
+                                'All registered (${controller.registeredFaces.length})',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ],
                           ),
                         ),
-                        const SizedBox(height: 8),
-                        if (mode == VerifyMode.oneToOne && selected != null)
-                          GestureDetector(
-                            onTap: canChangeMode
-                                ? () => _showProfilePicker(context)
-                                : null,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.black54,
-                                borderRadius: BorderRadius.circular(24),
-                                border: Border.all(color: Colors.white24),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(
-                                    Icons.person_rounded,
-                                    color: AppColors.primaryLight,
-                                    size: 18,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    'Verifying: ${selected.name}',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  const Icon(
-                                    Icons.keyboard_arrow_down_rounded,
-                                    color: Colors.white70,
-                                    size: 20,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          )
-                        else if (mode == VerifyMode.oneToMany)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.black54,
-                              borderRadius: BorderRadius.circular(24),
-                              border: Border.all(color: Colors.white24),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(
-                                  Icons.people_alt_rounded,
-                                  color: AppColors.primaryLight,
-                                  size: 18,
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  'All registered (${controller.registeredFaces.length})',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                      ],
                     ],
                   ),
                 ),
