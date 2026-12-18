@@ -454,6 +454,37 @@ class ImageUtils {
     }
   }
 
+  /// Encodes an RGB [img.Image] (with even width & height) into NV21 bytes (`Y` + interleaved `VU`)
+  /// to simulate Android live camera frames for pipeline diagnostics.
+  static Uint8List rgbImageToNv21Bytes(img.Image rgb) {
+    final w = rgb.width;
+    final h = rgb.height;
+    final frameSize = w * h;
+    final nv21 = Uint8List(frameSize + (frameSize >> 1));
+
+    for (int y = 0; y < h; y++) {
+      final rowOff = y * w;
+      for (int x = 0; x < w; x++) {
+        final p = rgb.getPixel(x, y);
+        final r = p.r.toInt();
+        final g = p.g.toInt();
+        final b = p.b.toInt();
+
+        final yVal = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+        nv21[rowOff + x] = yVal < 0 ? 0 : (yVal > 255 ? 255 : yVal);
+
+        if ((y & 1) == 0 && (x & 1) == 0) {
+          final uVal = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+          final vVal = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+          final uvIdx = frameSize + (y >> 1) * w + x;
+          nv21[uvIdx] = vVal < 0 ? 0 : (vVal > 255 ? 255 : vVal);
+          nv21[uvIdx + 1] = uVal < 0 ? 0 : (uVal > 255 ? 255 : uVal);
+        }
+      }
+    }
+    return nv21;
+  }
+
   /// Packs flat Float32 tensor `[1, H, W, 3]` directly into a pre-allocated `[1, H, W, 3]` tensor.
   static void copyFloat32IntoTensor4D({
     required Float32List buffer,

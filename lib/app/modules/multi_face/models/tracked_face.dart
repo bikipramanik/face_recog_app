@@ -16,6 +16,7 @@ class TrackedFace {
   double? headYaw;
   double? lastRecognizedYaw;
   FaceRecognitionStatus status;
+  String? matchedPersonId;
   String? name;
   double? similarity;
   DateTime? lastRecognizedAt;

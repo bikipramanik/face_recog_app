@@ -56,8 +56,10 @@ class CameraFrameTransfer {
 class FaceRoiMatchResult {
   final int trackingId;
   final bool isMatch;
+  final String? matchedPersonId;
   final String? matchedName;
   final double? similarity;
+  final double? margin;
   final int cropUs;
   final int convertUs;
   final int preprocessUs;
@@ -71,8 +73,10 @@ class FaceRoiMatchResult {
   const FaceRoiMatchResult({
     required this.trackingId,
     required this.isMatch,
+    this.matchedPersonId,
     this.matchedName,
     this.similarity,
+    this.margin,
     required this.cropUs,
     required this.convertUs,
     required this.preprocessUs,
@@ -104,10 +108,12 @@ class BenchmarkEntry {
 }
 
 class _CachedIdentity {
+  final String personId;
   final String name;
   final List<Float32List> unitEmbeddings;
 
   const _CachedIdentity({
+    required this.personId,
     required this.name,
     required this.unitEmbeddings,
   });
@@ -148,6 +154,9 @@ class FaceRecognitionService extends GetxService {
   /// Recommended cosine similarity threshold for 1-to-1 MobileFaceNet matching.
   /// Calibrate on target devices using genuine vs. impostor score distributions.
   static const double matchThreshold = 0.72;
+
+  /// Minimum top-1 vs top-2 person similarity margin (0.0 = disabled, log-only).
+  static const double matchMarginThreshold = 0.0;
 
   /// Default single-interpreter thread count (used at startup for Register/Verify).
   static const int defaultNumThreads = 2;
@@ -347,8 +356,10 @@ class FaceRecognitionService extends GetxService {
                 FaceRoiMatchResult(
                   trackingId: message['trackingId'] as int,
                   isMatch: message['isMatch'] as bool,
+                  matchedPersonId: message['matchedPersonId'] as String?,
                   matchedName: message['matchedName'] as String?,
                   similarity: message['similarity'] as double?,
+                  margin: message['margin'] as double?,
                   cropUs: message['cropUs'] as int,
                   convertUs: message['convertUs'] as int,
                   preprocessUs: message['preprocessUs'] as int,
@@ -413,7 +424,11 @@ class FaceRecognitionService extends GetxService {
     await ensureLoaded();
     final cached = faces.map((face) {
       final unitVecs = face.embeddings.map(_toUnitFloat32).toList();
-      return _CachedIdentity(name: face.name, unitEmbeddings: unitVecs);
+      return _CachedIdentity(
+        personId: face.personId,
+        name: face.name,
+        unitEmbeddings: unitVecs,
+      );
     }).toList(growable: false);
 
     _cachedIdentities = cached;
@@ -429,6 +444,7 @@ class FaceRecognitionService extends GetxService {
     final serialized = cached
         .map(
           (id) => {
+            'personId': id.personId,
             'name': id.name,
             'vecs': id.unitEmbeddings
                 .map((v) => TransferableTypedData.fromList([v]))
@@ -549,8 +565,10 @@ class FaceRecognitionService extends GetxService {
       return FaceRoiMatchResult(
         trackingId: roi.trackingId,
         isMatch: match.isMatch,
+        matchedPersonId: match.personId,
         matchedName: match.name,
         similarity: match.similarity,
+        margin: match.margin,
         cropUs: cropSw.elapsedMicroseconds,
         convertUs: convertSw.elapsedMicroseconds,
         preprocessUs: prepSw.elapsedMicroseconds,
@@ -854,16 +872,29 @@ class FaceRecognitionService extends GetxService {
     return vector.map((v) => v / norm).toList(growable: false);
   }
 
-  static ({bool isMatch, String? name, double? similarity}) _matchUnitEmbedding(
+  static ({
+    bool isMatch,
+    String? personId,
+    String? name,
+    double? similarity,
+    double? margin,
+  }) _matchUnitEmbedding(
     Float32List liveUnit,
     List<_CachedIdentity> identities,
   ) {
     if (identities.isEmpty) {
-      return (isMatch: false, name: null, similarity: null);
+      return (
+        isMatch: false,
+        personId: null,
+        name: null,
+        similarity: null,
+        margin: null,
+      );
     }
 
-    String? bestName;
+    _CachedIdentity? bestIdentity;
     double bestSim = -1.0;
+    double secondBestSim = -1.0;
     final len = liveUnit.length;
 
     for (final identity in identities) {
@@ -879,16 +910,29 @@ class FaceRecognitionService extends GetxService {
         }
       }
       if (maxIndivSim > bestSim) {
+        secondBestSim = bestSim;
         bestSim = maxIndivSim;
-        bestName = identity.name;
+        bestIdentity = identity;
+      } else if (maxIndivSim > secondBestSim) {
+        secondBestSim = maxIndivSim;
       }
     }
 
-    final isMatch = bestName != null && bestSim >= matchThreshold;
+    final double? margin = identities.length > 1 && secondBestSim > -1.0
+        ? bestSim - secondBestSim
+        : null;
+    final passesThreshold = bestIdentity != null && bestSim >= matchThreshold;
+    final passesMargin = matchMarginThreshold <= 0.0 ||
+        margin == null ||
+        margin >= matchMarginThreshold;
+    final isMatch = passesThreshold && passesMargin;
+
     return (
       isMatch: isMatch,
-      name: isMatch ? bestName : null,
-      similarity: bestName != null ? bestSim : null,
+      personId: isMatch ? bestIdentity.personId : null,
+      name: isMatch ? bestIdentity.name : null,
+      similarity: bestIdentity != null ? bestSim : null,
+      margin: margin,
     );
   }
 
@@ -969,7 +1013,11 @@ Future<void> _workerEntryPoint(Map<String, dynamic> initMsg) async {
         final vecs = (m['vecs'] as List<dynamic>)
             .map((t) => (t as TransferableTypedData).materialize().asFloat32List())
             .toList(growable: false);
-        return _CachedIdentity(name: m['name'] as String, unitEmbeddings: vecs);
+        return _CachedIdentity(
+          personId: (m['personId'] as String?) ?? '',
+          name: m['name'] as String,
+          unitEmbeddings: vecs,
+        );
       }).toList(growable: false);
       continue;
     }
@@ -1077,8 +1125,10 @@ Future<void> _workerEntryPoint(Map<String, dynamic> initMsg) async {
           'reqId': reqId,
           'trackingId': trackingId,
           'isMatch': match.isMatch,
+          'matchedPersonId': match.personId,
           'matchedName': match.name,
           'similarity': match.similarity,
+          'margin': match.margin,
           'cropUs': cropSw.elapsedMicroseconds,
           'convertUs': convertSw.elapsedMicroseconds,
           'preprocessUs': prepSw.elapsedMicroseconds,

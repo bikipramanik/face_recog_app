@@ -3,6 +3,7 @@ import 'package:face_recog_app/app/core/constants/app_colors.dart';
 import 'package:face_recog_app/app/modules/multi_face/controllers/multi_face_controller.dart';
 import 'package:face_recog_app/app/modules/multi_face/models/tracked_face.dart';
 import 'package:face_recog_app/app/modules/multi_face/widgets/face_overlay_painter.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -115,6 +116,14 @@ class MultiFaceView extends GetView<MultiFaceController> {
               ),
             );
           }),
+          if (kDebugMode) ...[
+            _buildGlassIconBtn(
+              icon: Icons.bug_report_outlined,
+              tooltip: 'Run Pipeline Gap Diagnostic',
+              onTap: () => _handleGapDiagnostic(context),
+            ),
+            const SizedBox(width: 8),
+          ],
           Obx(() {
             final running = controller.isBenchmarking.value;
             return _buildGlassIconBtn(
@@ -130,6 +139,35 @@ class MultiFaceView extends GetView<MultiFaceController> {
             icon: Icons.cameraswitch_rounded,
             tooltip: 'Switch Camera',
             onTap: controller.switchCamera,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _handleGapDiagnostic(BuildContext context) async {
+    final result = await controller.runPipelineGapDiagnostic();
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: const Text(
+          'Pipeline Gap Diagnostic',
+          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        ),
+        content: SelectableText(
+          result,
+          style: const TextStyle(
+            color: Colors.white70,
+            fontFamily: 'monospace',
+            fontSize: 12.5,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(),
+            child: const Text('Close'),
           ),
         ],
       ),

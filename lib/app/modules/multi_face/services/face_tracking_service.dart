@@ -157,6 +157,7 @@ class FaceTrackingService {
     final changed = track.status != FaceRecognitionStatus.recognizing ||
         track.name != null;
     track.status = FaceRecognitionStatus.recognizing;
+    track.matchedPersonId = null;
     track.name = null;
     track.similarity = null;
     track.recognitionAttempts = 0;

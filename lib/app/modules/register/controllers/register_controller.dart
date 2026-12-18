@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:camera/camera.dart';
 import 'package:face_recog_app/app/core/constants/app_colors.dart';
 import 'package:face_recog_app/app/core/utils/image_utils.dart';
+import 'package:face_recog_app/app/data/models/registered_face.dart';
 import 'package:face_recog_app/app/services/anti_spoof_service.dart';
 import 'package:face_recog_app/app/services/face_detection_service.dart';
 import 'package:face_recog_app/app/services/face_recognition_service.dart';
@@ -12,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
+import 'package:sqflite/sqflite.dart';
 
 enum RegisterPoseStep {
   front,
@@ -52,6 +54,8 @@ class RegisterController extends GetxController {
     'com.example.face_recog_app/gallery',
   );
   static const Duration _frameThrottleInterval = Duration(milliseconds: 120);
+  static const double registrationDuplicateThreshold =
+      FaceRecognitionService.matchThreshold;
 
   bool _isStreaming = false;
   bool _isProcessingFrame = false;
@@ -491,8 +495,61 @@ class RegisterController extends GetxController {
     await startGuidanceStream();
   }
 
-  /// Saves all three independent embeddings (front, left, right) to local SQLite storage.
-  Future<bool> saveThreeStepRegistration(String name) async {
+  /// Returns true if [personId] already exists in local SQLite storage.
+  Future<bool> personIdExists(String personId) async {
+    final existing = await _storage.findByPersonId(personId.trim());
+    return existing != null;
+  }
+
+  /// Compares all 3 captured pose embeddings against existing registered people
+  /// using best-individual cosine similarity. Returns the highest-scoring match
+  /// above [registrationDuplicateThreshold], or `null` if none match.
+  Future<RegisteredFace?> findDuplicateFaceMatch() async {
+    final front = capturedSamples[RegisterPoseStep.front];
+    final left = capturedSamples[RegisterPoseStep.left];
+    final right = capturedSamples[RegisterPoseStep.right];
+    if (front == null || left == null || right == null) return null;
+
+    final existingFaces = await _storage.getAllFaces();
+    if (existingFaces.isEmpty) return null;
+
+    final newEmbeddings = [front.embedding, left.embedding, right.embedding];
+    RegisteredFace? bestPerson;
+    double bestScore = -1.0;
+
+    for (final candidate in existingFaces) {
+      double personBest = -1.0;
+      for (final newEmb in newEmbeddings) {
+        for (final storedEmb in candidate.embeddings) {
+          final sim = _faceRecognition.cosineSimilarity(newEmb, storedEmb);
+          if (sim > personBest) {
+            personBest = sim;
+          }
+        }
+      }
+      if (personBest >= registrationDuplicateThreshold &&
+          personBest > bestScore) {
+        bestScore = personBest;
+        bestPerson = candidate;
+      }
+    }
+
+    if (bestPerson != null) {
+      debugPrint(
+        '⚠️[Register] Duplicate face match: ${bestPerson.name} '
+        '(${bestPerson.personId}) score=${bestScore.toStringAsFixed(4)}',
+      );
+    }
+    return bestPerson;
+  }
+
+  /// Saves all three independent embeddings (front, left, right) to local SQLite storage,
+  /// or updates an existing record when [updateExistingId] is provided.
+  Future<bool> saveThreeStepRegistration(
+    String name, {
+    required String personId,
+    int? updateExistingId,
+  }) async {
     final front = capturedSamples[RegisterPoseStep.front];
     final left = capturedSamples[RegisterPoseStep.left];
     final right = capturedSamples[RegisterPoseStep.right];
@@ -512,20 +569,39 @@ class RegisterController extends GetxController {
       ];
       final centroid = _l2Centroid(threeEmbeddings);
 
-      await _storage.saveFace(
-        name: name,
-        embedding: centroid,
-        embeddings: threeEmbeddings,
-        sourceImagePath: front.imagePath,
-      );
+      if (updateExistingId != null) {
+        await _storage.updateFace(
+          id: updateExistingId,
+          personId: personId,
+          name: name,
+          embedding: centroid,
+          embeddings: threeEmbeddings,
+          sourceImagePath: front.imagePath,
+        );
+      } else {
+        await _storage.saveFace(
+          personId: personId,
+          name: name,
+          embedding: centroid,
+          embeddings: threeEmbeddings,
+          sourceImagePath: front.imagePath,
+        );
+      }
 
       totalSw.stop();
       debugPrint(
-        '✅✅[Register] Saved 3-pose registration for $name '
+        '✅✅[Register] Saved 3-pose registration for $name ($personId) '
         '(front, left, right | total=${totalSw.elapsedMilliseconds}ms)',
       );
       await discardAllCapturedSamples();
       return true;
+    } on DatabaseException catch (e) {
+      if (e.isUniqueConstraintError()) {
+        _showError('Person ID "$personId" is already registered.');
+      } else {
+        _showError('Could not save registration: $e');
+      }
+      return false;
     } catch (e) {
       debugPrint('❌❌[Register] Save failed: $e');
       _showError('Could not save registration: $e');
@@ -555,7 +631,11 @@ class RegisterController extends GetxController {
   }
 
   /// Validates face detection, passive anti-spoofing, extracts embedding, and saves locally.
-  Future<bool> submitPhoto(XFile image, String name) async {
+  Future<bool> submitPhoto(
+    XFile image,
+    String name, {
+    required String personId,
+  }) async {
     isSubmitting.value = true;
     final totalSw = Stopwatch()..start();
     try {
@@ -563,6 +643,7 @@ class RegisterController extends GetxController {
       if (embedding == null) return false;
 
       await _storage.saveFace(
+        personId: personId,
         name: name,
         embedding: embedding,
         embeddings: [embedding],
@@ -570,7 +651,7 @@ class RegisterController extends GetxController {
       );
       totalSw.stop();
       debugPrint(
-        '✅✅[Register] Saved face for $name (total=${totalSw.elapsedMilliseconds}ms)',
+        '✅✅[Register] Saved face for $name ($personId) (total=${totalSw.elapsedMilliseconds}ms)',
       );
       return true;
     } catch (e) {
@@ -584,7 +665,11 @@ class RegisterController extends GetxController {
 
   /// Multi-sample registration (2-3 quality-checked photos per person).
   /// Stores both individual embeddings and their L2-normalized centroid for experimental comparison.
-  Future<bool> submitMultiPhotos(List<XFile> images, String name) async {
+  Future<bool> submitMultiPhotos(
+    List<XFile> images,
+    String name, {
+    required String personId,
+  }) async {
     if (images.isEmpty) return false;
     isSubmitting.value = true;
     final totalSw = Stopwatch()..start();
@@ -598,6 +683,7 @@ class RegisterController extends GetxController {
 
       final centroid = _l2Centroid(embeddings);
       await _storage.saveFace(
+        personId: personId,
         name: name,
         embedding: centroid,
         embeddings: embeddings,

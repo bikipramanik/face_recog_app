@@ -11,6 +11,8 @@ import 'package:face_recog_app/app/services/local_face_storage_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
+import 'package:image/image.dart' as img;
 
 class OverlayRepaintNotifier extends ChangeNotifier {
   void trigger() => notifyListeners();
@@ -330,6 +332,134 @@ class MultiFaceController extends GetxController {
     }
   }
 
+  /// Debug-only diagnostic comparing embeddings from:
+  /// (a) registration path (JPEG decode + accurate detector + cropSquareFace), and
+  /// (b) live multi-face path (medium-res NV21 + fast multi-face detector + ROI NV21 extractor).
+  Future<String> runPipelineGapDiagnostic() async {
+    if (!kDebugMode) return 'Debug only';
+    final faces = await _storage.getAllFaces();
+    if (faces.isEmpty) {
+      return 'No registered faces in SQLite to test.';
+    }
+    final target = faces.first;
+    final photoFile = File(target.photoPath);
+    if (!await photoFile.exists()) {
+      return 'Stored photo not found: ${target.photoPath}';
+    }
+
+    await _faceRecognition.ensureLoaded();
+
+    // (a) Registration path
+    final accFaces = await _faceDetection.detectFromFile(target.photoPath);
+    if (accFaces.isEmpty) {
+      return 'Accurate detector found no face in ${target.photoPath}';
+    }
+    final prepared = await ImageUtils.prepareFaceFromFile(
+      imagePath: target.photoPath,
+      faceBox: accFaces.first.boundingBox,
+      recognitionWidth: _faceRecognition.inputWidth,
+      recognitionHeight: _faceRecognition.inputHeight,
+    );
+    if (prepared == null) {
+      return 'Failed to prepare registration tensor from ${target.photoPath}';
+    }
+    final regEmb = await _faceRecognition.extractEmbeddingFromBuffer(
+      prepared.recognitionInput,
+    );
+
+    // (b) Simulated live NV21 medium-resolution path
+    final rawBytes = await photoFile.readAsBytes();
+    final decoded = img.decodeImage(rawBytes);
+    if (decoded == null) {
+      return 'Could not decode JPEG for NV21 simulation.';
+    }
+    final oriented = img.bakeOrientation(decoded);
+    const medW = 480;
+    final medH =
+        ((oriented.height * medW / oriented.width).round() ~/ 2) * 2;
+    final resized = img.copyResize(
+      oriented,
+      width: medW,
+      height: medH.clamp(2, 1920),
+      interpolation: img.Interpolation.linear,
+    );
+    final nv21 = ImageUtils.rgbImageToNv21Bytes(resized);
+
+    final inputImage = InputImage.fromBytes(
+      bytes: nv21,
+      metadata: InputImageMetadata(
+        size: Size(resized.width.toDouble(), resized.height.toDouble()),
+        rotation: InputImageRotation.rotation0deg,
+        format: InputImageFormat.nv21,
+        bytesPerRow: resized.width,
+      ),
+    );
+    final liveFaces =
+        await _faceDetection.detectMultiFacesFromInputImage(inputImage);
+    if (liveFaces.isEmpty) {
+      return 'Multi-face fast detector found no face in ${resized.width}x${resized.height} NV21 frame.';
+    }
+
+    final snapshot = RawCameraFrameSnapshot(
+      width: resized.width,
+      height: resized.height,
+      formatGroup: ImageFormatGroup.nv21,
+      sensorOrientation: 0,
+      planeBytes: [nv21],
+      planeRowStrides: [resized.width],
+      planePixelStrides: [1],
+    );
+    final box = liveFaces.first.boundingBox;
+    final bounds = ImageUtils.computeSquareCropBounds(
+      boxLeft: box.left,
+      boxTop: box.top,
+      boxRight: box.right,
+      boxBottom: box.bottom,
+      uprightWidth: resized.width,
+      uprightHeight: resized.height,
+    );
+    final inW = _faceRecognition.inputWidth;
+    final inH = _faceRecognition.inputHeight;
+    final rgbBuf = Uint8List(inW * inH * 3);
+    ImageUtils.extractRoiRgbIntoBuffer(
+      frame: snapshot,
+      cropLeft: bounds[0],
+      cropTop: bounds[1],
+      cropRight: bounds[2],
+      cropBottom: bounds[3],
+      outRgbBytes: rgbBuf,
+      outWidth: inW,
+      outHeight: inH,
+    );
+    final liveFloat32 = Float32List(inW * inH * 3);
+    ImageUtils.packRgbBytesIntoFloat32(
+      rgbBytes: rgbBuf,
+      outFloat32: liveFloat32,
+      width: inW,
+      height: inH,
+    );
+    final liveEmb =
+        await _faceRecognition.extractEmbeddingFromBuffer(liveFloat32);
+
+    final regVsLive = _faceRecognition.cosineSimilarity(regEmb, liveEmb);
+    double regBestStored = -1.0;
+    double liveBestStored = -1.0;
+    for (final stored in target.embeddings) {
+      final s1 = _faceRecognition.cosineSimilarity(regEmb, stored);
+      if (s1 > regBestStored) regBestStored = s1;
+      final s2 = _faceRecognition.cosineSimilarity(liveEmb, stored);
+      if (s2 > liveBestStored) liveBestStored = s2;
+    }
+
+    final summary = 'Person: ${target.name} (${target.personId})\n'
+        'NV21 Frame: ${resized.width}x${resized.height}\n'
+        'Reg vs Live NV21 sim: ${regVsLive.toStringAsFixed(4)}\n'
+        'Reg vs Stored best:   ${regBestStored.toStringAsFixed(4)}\n'
+        'Live vs Stored best:  ${liveBestStored.toStringAsFixed(4)}';
+    debugPrint('🔬[PipelineGapDiag]\n$summary');
+    return summary;
+  }
+
   Future<void> _onCameraFrame(CameraImage image) async {
     if (!_isStreaming || _isDetectingFrame) return;
 
@@ -517,6 +647,7 @@ class MultiFaceController extends GetxController {
       final track = job.track;
       if (track.needsReRecognition) {
         track.status = FaceRecognitionStatus.recognizing;
+        track.matchedPersonId = null;
         track.name = null;
         track.similarity = null;
       } else {
@@ -524,11 +655,49 @@ class MultiFaceController extends GetxController {
         track.lastRecognizedYaw = track.headYaw;
         track.similarity = res.similarity;
         track.recognitionAttempts++;
-        if (res.isMatch && res.matchedName != null) {
-          track.status = FaceRecognitionStatus.recognized;
-          track.name = res.matchedName;
+        if (res.isMatch &&
+            res.matchedName != null &&
+            res.matchedPersonId != null) {
+          // B4: Ensure one identity per frame — only the highest-scoring track keeps the label.
+          TrackedFace? duplicateTrack;
+          for (final other in _tracker.tracks) {
+            if (other.trackingId != track.trackingId &&
+                other.status == FaceRecognitionStatus.recognized &&
+                other.matchedPersonId == res.matchedPersonId) {
+              duplicateTrack = other;
+              break;
+            }
+          }
+
+          if (duplicateTrack != null) {
+            final newSim = res.similarity ?? -1.0;
+            final oldSim = duplicateTrack.similarity ?? -1.0;
+            if (newSim > oldSim) {
+              duplicateTrack.status = FaceRecognitionStatus.recognizing;
+              duplicateTrack.matchedPersonId = null;
+              duplicateTrack.name = null;
+              duplicateTrack.similarity = null;
+              duplicateTrack.recognitionAttempts = 0;
+              duplicateTrack.needsReRecognition = true;
+
+              track.status = FaceRecognitionStatus.recognized;
+              track.matchedPersonId = res.matchedPersonId;
+              track.name = res.matchedName;
+            } else {
+              track.status = FaceRecognitionStatus.recognizing;
+              track.matchedPersonId = null;
+              track.name = null;
+              track.similarity = null;
+              track.needsReRecognition = true;
+            }
+          } else {
+            track.status = FaceRecognitionStatus.recognized;
+            track.matchedPersonId = res.matchedPersonId;
+            track.name = res.matchedName;
+          }
         } else {
           track.status = FaceRecognitionStatus.notRegistered;
+          track.matchedPersonId = null;
           track.name = null;
           _maybeAutoZoomForDistantFaces();
         }
@@ -585,7 +754,8 @@ class MultiFaceController extends GetxController {
 
     debugPrint(
       '📈[Lifecycle #${track.trackingId}] ${track.displayLabel} '
-      '(sim=${res.similarity?.toStringAsFixed(3) ?? "n/a"}, w=$workerIdx) | '
+      '(sim=${res.similarity?.toStringAsFixed(3) ?? "n/a"}, '
+      'margin=${res.margin?.toStringAsFixed(3) ?? "n/a"}, w=$workerIdx) | '
       'copy=${(copyUs / 1000.0).toStringAsFixed(1)}ms | '
       'queueWait=${queueWaitMs}ms | dispatch=${dispatchMs}ms | '
       'prep=${prepMs}ms (crop=$cropMs+conv=$convMs+pack=$packMs) | '

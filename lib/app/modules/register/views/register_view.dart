@@ -35,6 +35,7 @@ class RegisterView extends GetView<RegisterController> {
   Future<void> _showConfirmationDialog(
     BuildContext context, {
     String initialName = '',
+    String initialPersonId = '',
   }) async {
     final result = await showDialog<_ReviewDialogResult?>(
       context: context,
@@ -44,6 +45,7 @@ class RegisterView extends GetView<RegisterController> {
           controller.capturedSamples,
         ),
         initialName: initialName,
+        initialPersonId: initialPersonId,
       ),
     );
 
@@ -61,9 +63,94 @@ class RegisterView extends GetView<RegisterController> {
     }
 
     final name = result.name?.trim() ?? '';
-    if (name.isEmpty) return;
+    final personId = result.personId?.trim() ?? '';
+    if (name.isEmpty || personId.isEmpty) return;
 
-    final saved = await controller.saveThreeStepRegistration(name);
+    final idTaken = await controller.personIdExists(personId);
+    if (!context.mounted) return;
+    if (idTaken) {
+      Get.snackbar(
+        'Duplicate Person ID',
+        'Person ID "$personId" is already registered. Please use a unique ID.',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: AppColors.error,
+        colorText: Colors.white,
+        margin: const EdgeInsets.all(12),
+      );
+      await _showConfirmationDialog(
+        context,
+        initialName: name,
+        initialPersonId: personId,
+      );
+      return;
+    }
+
+    int? updateExistingId;
+    String savePersonId = personId;
+    final duplicate = await controller.findDuplicateFaceMatch();
+    if (!context.mounted) return;
+    if (duplicate != null) {
+      final shouldUpdate = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogCtx) => AlertDialog(
+          backgroundColor: AppColors.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
+          icon: const Icon(
+            Icons.warning_amber_rounded,
+            color: Colors.amber,
+            size: 46,
+          ),
+          title: const Text(
+            'Duplicate Face Detected',
+            style: TextStyle(
+              color: AppColors.textLight,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          content: Text(
+            'This face looks like ${duplicate.name} (${duplicate.personId}). Update that person or cancel?',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: AppColors.textMuted),
+          ),
+          actionsAlignment: MainAxisAlignment.spaceEvenly,
+          actions: [
+            OutlinedButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppColors.textLight,
+                side: const BorderSide(color: Colors.white24),
+              ),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Update'),
+            ),
+          ],
+        ),
+      );
+      if (!context.mounted) return;
+      if (shouldUpdate != true) {
+        await controller.discardAllCapturedSamples();
+        await controller.startGuidanceStream();
+        return;
+      }
+      updateExistingId = duplicate.id;
+      savePersonId = duplicate.personId;
+    }
+
+    final saved = await controller.saveThreeStepRegistration(
+      name,
+      personId: savePersonId,
+      updateExistingId: updateExistingId,
+    );
     if (saved && context.mounted) {
       await showDialog<void>(
         context: context,
@@ -155,6 +242,18 @@ class RegisterView extends GetView<RegisterController> {
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 20),
                           child: _buildStudioPoseCard(),
+                        ),
+                        const SizedBox(height: 8),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 24),
+                          child: Text(
+                            'For attendance use, register with the rear camera at about 1 metre.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: Colors.white60,
+                              fontSize: 11.5,
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -602,18 +701,21 @@ class RegisterView extends GetView<RegisterController> {
 
 class _ReviewDialogResult {
   final String? name;
+  final String? personId;
   final RegisterPoseStep? retakeStep;
 
-  const _ReviewDialogResult({this.name, this.retakeStep});
+  const _ReviewDialogResult({this.name, this.personId, this.retakeStep});
 }
 
 class _ThreePoseReviewDialog extends StatefulWidget {
   final Map<RegisterPoseStep, CapturedPoseSample> samples;
   final String initialName;
+  final String initialPersonId;
 
   const _ThreePoseReviewDialog({
     required this.samples,
     this.initialName = '',
+    this.initialPersonId = '',
   });
 
   @override
@@ -621,28 +723,39 @@ class _ThreePoseReviewDialog extends StatefulWidget {
 }
 
 class _ThreePoseReviewDialogState extends State<_ThreePoseReviewDialog> {
+  late final TextEditingController _personIdController;
   late final TextEditingController _nameController;
+  String? _personIdError;
   String? _nameError;
 
   @override
   void initState() {
     super.initState();
+    _personIdController = TextEditingController(text: widget.initialPersonId);
     _nameController = TextEditingController(text: widget.initialName);
   }
 
   @override
   void dispose() {
+    _personIdController.dispose();
     _nameController.dispose();
     super.dispose();
   }
 
   void _onSubmit() {
+    final personId = _personIdController.text.trim();
     final name = _nameController.text.trim();
+    if (personId.isEmpty) {
+      setState(() => _personIdError = 'Please enter a person ID');
+      return;
+    }
     if (name.isEmpty) {
       setState(() => _nameError = 'Please enter a name');
       return;
     }
-    Navigator.of(context).pop(_ReviewDialogResult(name: name));
+    Navigator.of(context).pop(
+      _ReviewDialogResult(name: name, personId: personId),
+    );
   }
 
   @override
@@ -683,6 +796,42 @@ class _ThreePoseReviewDialogState extends State<_ThreePoseReviewDialog> {
               ],
             ),
             const SizedBox(height: 16),
+            TextField(
+              controller: _personIdController,
+              textCapitalization: TextCapitalization.characters,
+              style: const TextStyle(color: AppColors.textLight),
+              onChanged: (_) {
+                if (_personIdError != null) {
+                  setState(() => _personIdError = null);
+                }
+              },
+              decoration: InputDecoration(
+                labelText: 'Person ID (Roll / Emp ID)',
+                hintText: 'Enter unique ID',
+                errorText: _personIdError,
+                labelStyle: const TextStyle(color: AppColors.textMuted),
+                hintStyle: const TextStyle(color: Colors.white38),
+                prefixIcon: const Icon(
+                  Icons.badge_outlined,
+                  color: AppColors.primaryLight,
+                ),
+                filled: true,
+                fillColor: Colors.black26,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: Colors.white24),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: Colors.white24),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: AppColors.primary),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
             TextField(
               controller: _nameController,
               textCapitalization: TextCapitalization.words,

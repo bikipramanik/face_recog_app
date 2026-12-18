@@ -2,6 +2,7 @@ import 'dart:convert';
 
 class RegisteredFace {
   final int? id;
+  final String personId;
   final String name;
   final List<double> embedding;
   final List<List<double>> embeddings;
@@ -10,6 +11,7 @@ class RegisteredFace {
 
   RegisteredFace({
     this.id,
+    required this.personId,
     required this.name,
     required this.embedding,
     List<List<double>>? embeddings,
@@ -20,6 +22,7 @@ class RegisteredFace {
   Map<String, dynamic> toMap() {
     return {
       if (id != null) 'id': id,
+      'person_id': personId,
       'name': name,
       'embedding': jsonEncode(embedding),
       'embeddings': jsonEncode(embeddings),
@@ -47,8 +50,15 @@ class RegisteredFace {
       }
     }
 
+    final id = map['id'] as int?;
+    final rawPersonId = (map['person_id'] as String?)?.trim();
+    final personId = (rawPersonId != null && rawPersonId.isNotEmpty)
+        ? rawPersonId
+        : 'legacy-${id ?? 0}';
+
     return RegisteredFace(
-      id: map['id'] as int?,
+      id: id,
+      personId: personId,
       name: map['name'] as String,
       embedding: primary,
       embeddings: allEmbeddings,
