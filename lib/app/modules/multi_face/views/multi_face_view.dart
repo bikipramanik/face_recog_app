@@ -77,6 +77,45 @@ class MultiFaceView extends GetView<MultiFaceController> {
             ),
           ),
           Obx(() {
+            if (!controller.canZoom2x.value) return const SizedBox.shrink();
+            final zoomed = controller.isZoomed2x.value;
+            return Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Tooltip(
+                message: zoomed ? 'Reset Zoom (1x)' : 'Zoom 2x for distant faces',
+                child: InkWell(
+                  onTap: controller.toggleZoom,
+                  borderRadius: BorderRadius.circular(14),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: zoomed
+                          ? AppColors.multiFaceCard.withValues(alpha: 0.85)
+                          : Colors.white.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: zoomed
+                            ? AppColors.multiFaceCard
+                            : Colors.white.withValues(alpha: 0.14),
+                      ),
+                    ),
+                    child: Text(
+                      zoomed ? '2x' : '1x',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }),
+          Obx(() {
             final running = controller.isBenchmarking.value;
             return _buildGlassIconBtn(
               icon: running

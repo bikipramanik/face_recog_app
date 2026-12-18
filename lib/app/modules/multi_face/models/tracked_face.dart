@@ -20,6 +20,7 @@ class TrackedFace {
   double? similarity;
   DateTime? lastRecognizedAt;
   DateTime lastSeenAt;
+  int recognitionAttempts;
   bool isProcessing;
   bool needsReRecognition;
 
@@ -37,6 +38,7 @@ class TrackedFace {
     this.similarity,
     this.lastRecognizedAt,
     required this.lastSeenAt,
+    this.recognitionAttempts = 0,
     this.isProcessing = false,
     this.needsReRecognition = true,
   });

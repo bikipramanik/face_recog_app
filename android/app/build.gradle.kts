@@ -32,6 +32,11 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+
+    lint {
+        disable += setOf("EasterEgg", "StopShip")
+        checkReleaseBuilds = false
+    }
 }
 
 kotlin {

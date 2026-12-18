@@ -413,6 +413,23 @@ class ImageUtils {
     return uy;
   }
 
+  /// Packs flat RGB bytes `[0..255]` directly into a reusable flat [Float32List]
+  /// (`[1 * H * W * 3]`) normalized by `(channel - mean) / std` with zero allocations.
+  static void packRgbBytesIntoFloat32({
+    required Uint8List rgbBytes,
+    required Float32List outFloat32,
+    required int width,
+    required int height,
+    double mean = 128.0,
+    double std = 128.0,
+  }) {
+    final invStd = 1.0 / std;
+    final total = width * height * 3;
+    for (int i = 0; i < total; i++) {
+      outFloat32[i] = (rgbBytes[i] - mean) * invStd;
+    }
+  }
+
   /// Packs flat RGB bytes `[0..255]` directly into a pre-allocated `[1, H, W, 3]` tensor
   /// normalized by `(channel - mean) / std` with zero allocations.
   static void packRgbBytesIntoTensor4D({

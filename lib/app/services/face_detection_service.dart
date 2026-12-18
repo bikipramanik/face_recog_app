@@ -5,6 +5,8 @@ import 'package:get/get.dart';
 
 /// Service that wraps Google ML Kit Face Detection for both still photos and live camera frames.
 class FaceDetectionService extends GetxService {
+  static const double multiFaceMinFaceSize = 0.08;
+
   late final FaceDetector _accurateDetector;
   late final FaceDetector _streamDetector;
   late final FaceDetector _multiFaceDetector;
@@ -40,7 +42,7 @@ class FaceDetectionService extends GetxService {
         enableClassification: false,
         enableLandmarks: false,
         enableTracking: true,
-        minFaceSize: 0.06,
+        minFaceSize: multiFaceMinFaceSize,
         performanceMode: FaceDetectorMode.fast,
       ),
     );

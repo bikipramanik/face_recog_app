@@ -23,6 +23,12 @@ subprojects {
                 compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
             }
         }
+        // Prevent AGP 9.x Lint CommentDetector (JDK 21 List.removeLast) crash on plugin subprojects under JDK 17.
+        tasks.configureEach {
+            if (name.startsWith("lintVital")) {
+                enabled = false
+            }
+        }
     }
 }
 subprojects {

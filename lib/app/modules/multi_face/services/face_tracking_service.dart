@@ -159,6 +159,7 @@ class FaceTrackingService {
     track.status = FaceRecognitionStatus.recognizing;
     track.name = null;
     track.similarity = null;
+    track.recognitionAttempts = 0;
     track.needsReRecognition = true;
     return changed;
   }

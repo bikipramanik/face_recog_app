@@ -154,6 +154,7 @@ class FaceRecognitionService extends GetxService {
 
   Future<void>? _loadFuture;
   bool _isLoaded = false;
+  Uint8List? _modelBytes;
 
   int _inputHeight = 112;
   int _inputWidth = 112;
@@ -164,9 +165,9 @@ class FaceRecognitionService extends GetxService {
   final Map<int, Completer<List<double>>> _embeddingCompleters = {};
   final Map<int, Completer<FaceRoiMatchResult>> _roiCompleters = {};
 
-  // Main-isolate fallback state (only used if background worker fails to load asset).
+  // Main-isolate fallback state (only used if background worker fails to load).
   Interpreter? _fallbackInterpreter;
-  List<List<List<List<double>>>>? _fallbackInput4D;
+  Float32List? _fallbackInputFloat32;
   List<List<double>>? _fallbackOutput2D;
   Uint8List? _fallbackRgbBytes;
   bool _fallbackBusy = false;
@@ -193,6 +194,16 @@ class FaceRecognitionService extends GetxService {
     required bool useXnnPack,
   }) async {
     final sw = Stopwatch()..start();
+    try {
+      final byteData = await rootBundle.load(_modelAsset);
+      _modelBytes = byteData.buffer.asUint8List(
+        byteData.offsetInBytes,
+        byteData.lengthInBytes,
+      );
+    } catch (e, st) {
+      debugPrint('❌[FaceRecog] Failed to load model asset bytes: $e\n$st');
+    }
+
     final primary = await _spawnWorker(
       index: 0,
       numThreads: numThreads,
@@ -208,11 +219,15 @@ class FaceRecognitionService extends GetxService {
         _pushIdentitiesToWorker(primary, _cachedIdentities);
       }
       debugPrint(
-        '🧠[FaceRecog] Primary worker loaded in ${sw.elapsedMilliseconds}ms | '
+        '🧠[FaceRecog] Primary worker loaded via fromBuffer in ${sw.elapsedMilliseconds}ms | '
         'in=[1, $_inputHeight, $_inputWidth, 3] | out=[1, $_embeddingSize]',
       );
     } else {
+      debugPrint(
+        '⚠️[FaceRecog] Worker isolate unavailable; falling back to MAIN-FALLBACK on UI isolate.',
+      );
       _fallbackInterpreter = await _createInterpreter(
+        modelBytes: _modelBytes,
         numThreads: numThreads,
         useXnnPack: useXnnPack,
       );
@@ -227,11 +242,11 @@ class FaceRecognitionService extends GetxService {
       if (outShape.isNotEmpty) {
         _embeddingSize = outShape.last;
       }
-      _fallbackInput4D = _allocateInput4D(_inputHeight, _inputWidth);
+      _fallbackInputFloat32 = Float32List(_inputHeight * _inputWidth * 3);
       _fallbackOutput2D = [List<double>.filled(_embeddingSize, 0.0)];
       _fallbackRgbBytes = Uint8List(_inputWidth * _inputHeight * 3);
       debugPrint(
-        '🧠[FaceRecog] Loaded on main isolate fallback in ${sw.elapsedMilliseconds}ms | '
+        '🧠[FaceRecog] MAIN-FALLBACK loaded in ${sw.elapsedMilliseconds}ms | '
         'in=$inShape | out=$outShape',
       );
     }
@@ -293,8 +308,11 @@ class FaceRecognitionService extends GetxService {
     required int numThreads,
     required bool useXnnPack,
   }) async {
-    final token = RootIsolateToken.instance;
-    if (token == null) return null;
+    final modelBytes = _modelBytes;
+    if (modelBytes == null) {
+      debugPrint('⚠️[FaceRecog] Worker[$index] skipped: modelBytes not loaded.');
+      return null;
+    }
 
     ReceivePort? responsePort;
     Isolate? isolate;
@@ -351,7 +369,7 @@ class FaceRecognitionService extends GetxService {
         _workerEntryPoint,
         {
           'sendPort': responsePort.sendPort,
-          'token': token,
+          'modelBytes': TransferableTypedData.fromList([modelBytes]),
           'numThreads': numThreads,
           'useXnnPack': useXnnPack,
         },
@@ -362,6 +380,9 @@ class FaceRecognitionService extends GetxService {
         const Duration(seconds: 5),
       );
       if (ready['ok'] != true) {
+        debugPrint(
+          '⚠️[FaceRecog] Worker[$index] init error: ${ready['error']}',
+        );
         await sub.cancel();
         responsePort.close();
         isolate.kill(priority: Isolate.immediate);
@@ -378,8 +399,8 @@ class FaceRecognitionService extends GetxService {
         inputWidth: ready['inputWidth'] as int,
         embeddingSize: ready['embeddingSize'] as int,
       );
-    } catch (e) {
-      debugPrint('⚠️[FaceRecog] Worker[$index] spawn failed: $e');
+    } catch (e, st) {
+      debugPrint('⚠️[FaceRecog] Worker[$index] spawn failed: $e\n$st');
       await sub?.cancel();
       responsePort?.close();
       isolate?.kill(priority: Isolate.immediate);
@@ -472,8 +493,8 @@ class FaceRecognitionService extends GetxService {
       final tStartUs = DateTime.now().microsecondsSinceEpoch;
       final rgbBuf =
           _fallbackRgbBytes ??= Uint8List(_inputWidth * _inputHeight * 3);
-      final input4D =
-          _fallbackInput4D ??= _allocateInput4D(_inputHeight, _inputWidth);
+      final inputF32 =
+          _fallbackInputFloat32 ??= Float32List(_inputHeight * _inputWidth * 3);
       final output2D =
           _fallbackOutput2D ??= [List<double>.filled(_embeddingSize, 0.0)];
 
@@ -505,9 +526,9 @@ class FaceRecognitionService extends GetxService {
       }
 
       final prepSw = Stopwatch()..start();
-      ImageUtils.packRgbBytesIntoTensor4D(
+      ImageUtils.packRgbBytesIntoFloat32(
         rgbBytes: rgbBuf,
-        tensor4D: input4D,
+        outFloat32: inputF32,
         width: _inputWidth,
         height: _inputHeight,
       );
@@ -515,7 +536,7 @@ class FaceRecognitionService extends GetxService {
       final tPrepDoneUs = DateTime.now().microsecondsSinceEpoch;
 
       final inferSw = Stopwatch()..start();
-      _fallbackInterpreter!.run(input4D, output2D);
+      _fallbackInterpreter!.run(inputF32.buffer.asUint8List(), output2D);
       final liveUnit = _toUnitFloat32(output2D[0]);
       inferSw.stop();
       final tInferDoneUs = DateTime.now().microsecondsSinceEpoch;
@@ -563,18 +584,10 @@ class FaceRecognitionService extends GetxService {
     }
 
     final sw = Stopwatch()..start();
-    final input4D =
-        _fallbackInput4D ??= _allocateInput4D(_inputHeight, _inputWidth);
     final output2D =
         _fallbackOutput2D ??= [List<double>.filled(_embeddingSize, 0.0)];
 
-    ImageUtils.copyFloat32IntoTensor4D(
-      buffer: inputBuffer,
-      tensor4D: input4D,
-      width: _inputWidth,
-      height: _inputHeight,
-    );
-    _fallbackInterpreter!.run(input4D, output2D);
+    _fallbackInterpreter!.run(inputBuffer.buffer.asUint8List(), output2D);
     sw.stop();
     debugPrint('⏱️[FaceRecog] Inference: ${sw.elapsedMilliseconds}ms');
 
@@ -730,7 +743,53 @@ class FaceRecognitionService extends GetxService {
     return sw.elapsedMicroseconds;
   }
 
+  /// Debug sanity check verifying that flat ByteBuffer input produces numerically
+  /// equivalent embeddings (`maxAbsDiff < 1e-4`) to the previous nested List4D input.
+  Future<double> verifyFlatInputEquivalence() async {
+    await ensureLoaded();
+    final sample = Float32List(_inputHeight * _inputWidth * 3);
+    for (int i = 0; i < sample.length; i++) {
+      sample[i] = ((i % 251) - 128.0) / 128.0;
+    }
+
+    final interp = await _createInterpreter(
+      modelBytes: _modelBytes,
+      numThreads: 2,
+      useXnnPack: true,
+    );
+    try {
+      final list4D = _allocateInput4D(_inputHeight, _inputWidth);
+      ImageUtils.copyFloat32IntoTensor4D(
+        buffer: sample,
+        tensor4D: list4D,
+        width: _inputWidth,
+        height: _inputHeight,
+      );
+      final outList = [List<double>.filled(_embeddingSize, 0.0)];
+      interp.run(list4D, outList);
+      final refEmb = _l2Normalize(outList[0]);
+
+      final outFlat = [List<double>.filled(_embeddingSize, 0.0)];
+      interp.run(sample.buffer.asUint8List(), outFlat);
+      final flatEmb = _l2Normalize(outFlat[0]);
+
+      double maxDiff = 0.0;
+      for (int i = 0; i < refEmb.length; i++) {
+        final d = (refEmb[i] - flatEmb[i]).abs();
+        if (d > maxDiff) maxDiff = d;
+      }
+      debugPrint(
+        '🔬[FaceRecog Sanity] List4D vs FlatByteBuffer maxAbsDiff=${maxDiff.toStringAsExponential(3)} '
+        '(pass=${maxDiff < 1e-4})',
+      );
+      return maxDiff;
+    } finally {
+      interp.close();
+    }
+  }
+
   static Future<Interpreter> _createInterpreter({
+    Uint8List? modelBytes,
     required int numThreads,
     required bool useXnnPack,
   }) async {
@@ -739,7 +798,9 @@ class FaceRecognitionService extends GetxService {
         final options = InterpreterOptions()
           ..threads = numThreads
           ..addDelegate(XNNPackDelegate());
-        return await Interpreter.fromAsset(_modelAsset, options: options);
+        return modelBytes != null
+            ? Interpreter.fromBuffer(modelBytes, options: options)
+            : await Interpreter.fromAsset(_modelAsset, options: options);
       } catch (e) {
         debugPrint(
           '⚠️[FaceRecog] XNNPACK delegate failed ($e), falling back to CPU ($numThreads threads).',
@@ -747,7 +808,9 @@ class FaceRecognitionService extends GetxService {
       }
     }
     final cpuOptions = InterpreterOptions()..threads = numThreads;
-    return Interpreter.fromAsset(_modelAsset, options: cpuOptions);
+    return modelBytes != null
+        ? Interpreter.fromBuffer(modelBytes, options: cpuOptions)
+        : await Interpreter.fromAsset(_modelAsset, options: cpuOptions);
   }
 
   static List<List<List<List<double>>>> _allocateInput4D(
@@ -853,19 +916,19 @@ class FaceRecognitionService extends GetxService {
 }
 
 /// Persistent worker isolate entry point owning 1 independent TFLite interpreter,
-/// reusable input/output tensors, reusable ROI RGB buffer, and cached identities.
+/// reusable flat Float32 input / List2D output tensors, reusable ROI RGB buffer, and cached identities.
 @pragma('vm:entry-point')
 Future<void> _workerEntryPoint(Map<String, dynamic> initMsg) async {
   final mainPort = initMsg['sendPort'] as SendPort;
-  final token = initMsg['token'] as RootIsolateToken;
+  final modelBytes =
+      (initMsg['modelBytes'] as TransferableTypedData).materialize().asUint8List();
   final numThreads = initMsg['numThreads'] as int;
   final useXnnPack = initMsg['useXnnPack'] as bool;
-
-  BackgroundIsolateBinaryMessenger.ensureInitialized(token);
 
   final Interpreter interpreter;
   try {
     interpreter = await FaceRecognitionService._createInterpreter(
+      modelBytes: modelBytes,
       numThreads: numThreads,
       useXnnPack: useXnnPack,
     );
@@ -880,7 +943,7 @@ Future<void> _workerEntryPoint(Map<String, dynamic> initMsg) async {
   final inW = inShape.length >= 4 ? inShape[2] : 112;
   final embSize = outShape.isNotEmpty ? outShape.last : 192;
 
-  final reusableInput4D = FaceRecognitionService._allocateInput4D(inH, inW);
+  final reusableInputFloat32 = Float32List(inH * inW * 3);
   final reusableOutput2D = [List<double>.filled(embSize, 0.0)];
   final reusableRgbBytes = Uint8List(inW * inH * 3);
   List<_CachedIdentity> cachedIdentities = const [];
@@ -916,13 +979,7 @@ Future<void> _workerEntryPoint(Map<String, dynamic> initMsg) async {
       try {
         final buffer =
             (msg['buffer'] as TransferableTypedData).materialize().asFloat32List();
-        ImageUtils.copyFloat32IntoTensor4D(
-          buffer: buffer,
-          tensor4D: reusableInput4D,
-          width: inW,
-          height: inH,
-        );
-        interpreter.run(reusableInput4D, reusableOutput2D);
+        interpreter.run(buffer.buffer.asUint8List(), reusableOutput2D);
         final unit = FaceRecognitionService._toUnitFloat32(reusableOutput2D[0]);
         mainPort.send({
           'type': 'embedding',
@@ -988,9 +1045,9 @@ Future<void> _workerEntryPoint(Map<String, dynamic> initMsg) async {
         }
 
         final prepSw = Stopwatch()..start();
-        ImageUtils.packRgbBytesIntoTensor4D(
+        ImageUtils.packRgbBytesIntoFloat32(
           rgbBytes: reusableRgbBytes,
-          tensor4D: reusableInput4D,
+          outFloat32: reusableInputFloat32,
           width: inW,
           height: inH,
         );
@@ -998,7 +1055,10 @@ Future<void> _workerEntryPoint(Map<String, dynamic> initMsg) async {
         final tPrepDoneUs = DateTime.now().microsecondsSinceEpoch;
 
         final inferSw = Stopwatch()..start();
-        interpreter.run(reusableInput4D, reusableOutput2D);
+        interpreter.run(
+          reusableInputFloat32.buffer.asUint8List(),
+          reusableOutput2D,
+        );
         final liveUnit =
             FaceRecognitionService._toUnitFloat32(reusableOutput2D[0]);
         inferSw.stop();

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:camera/camera.dart';
@@ -46,6 +47,8 @@ class MultiFaceController extends GetxController {
   final isFrontCamera = true.obs;
   final isScanning = false.obs;
   final isBenchmarking = false.obs;
+  final isZoomed2x = false.obs;
+  final canZoom2x = false.obs;
   final errorMessage = RxnString();
 
   final registeredCount = 0.obs;
@@ -64,13 +67,20 @@ class MultiFaceController extends GetxController {
   final _faceRecognition = Get.find<FaceRecognitionService>();
   final _tracker = FaceTrackingService();
 
-  // Parallel worker pool configuration (2 workers x 2 threads each = 4 threads total).
+  // Configurable worker pool size (benchmark with the HUD speed button to tune).
   static const int _poolWorkerCount = 2;
   static const int _threadsPerWorker = 2;
 
-  // Smart caching intervals:
-  static const Duration _unknownReCheckInterval = Duration(milliseconds: 2500);
-  static const Duration _recognizedRefreshInterval = Duration(seconds: 10);
+  // Smart caching & backoff:
+  // - Recognized faces stay cached while tracking holds (no periodic 10s refresh).
+  // - Unknown faces retry with exponential backoff (2.5s -> 5s -> 10s) up to 4 attempts.
+  static const int _baseUnknownRetryMs = 2500;
+  static const int _maxUnknownAttempts = 4;
+  static const double _autoZoomFaceSizePx = 80.0;
+
+  double _minZoom = 1.0;
+  double _maxZoom = 1.0;
+  bool _autoZoomAttempted = false;
 
   // Independent non-blocking priority queue.
   final List<_PendingFaceJob> _pendingQueue = [];
@@ -100,6 +110,9 @@ class MultiFaceController extends GetxController {
         useXnnPack: true,
       ),
     ]);
+    if (kDebugMode) {
+      unawaited(_faceRecognition.verifyFlatInputEquivalence());
+    }
     await initCameras();
   }
 
@@ -144,11 +157,10 @@ class MultiFaceController extends GetxController {
   }
 
   Future<void> _initializeController(CameraDescription description) async {
-    // ResolutionPreset.high (~720p) gives ~70-120px face width at 1-2m distance
-    // so MobileFaceNet receives crisp crops instead of blurry upscaled blobs.
+    // ResolutionPreset.medium keeps ML Kit fast (~35-60ms); 1x/2x zoom handles 1-2m faces.
     final controller = CameraController(
       description,
-      ResolutionPreset.high,
+      ResolutionPreset.medium,
       enableAudio: false,
       imageFormatGroup: Platform.isAndroid
           ? ImageFormatGroup.nv21
@@ -161,11 +173,48 @@ class MultiFaceController extends GetxController {
     try {
       await controller.setExposureMode(ExposureMode.auto);
     } catch (_) {}
+    try {
+      _minZoom = await controller.getMinZoomLevel();
+      _maxZoom = await controller.getMaxZoomLevel();
+      canZoom2x.value = _maxZoom >= 1.5;
+      isZoomed2x.value = false;
+      _autoZoomAttempted = false;
+    } catch (_) {
+      _minZoom = 1.0;
+      _maxZoom = 1.0;
+      canZoom2x.value = false;
+    }
 
     cameraController = controller;
     isFrontCamera.value =
         description.lensDirection == CameraLensDirection.front;
     isCameraInitialized.value = true;
+  }
+
+  /// Toggles camera zoom between 1.0x and 2.0x (clamped to device bounds).
+  Future<void> toggleZoom() async {
+    final cam = cameraController;
+    if (cam == null || !cam.value.isInitialized || !canZoom2x.value) return;
+    final target = isZoomed2x.value ? 1.0 : 2.0;
+    await _applyZoom(target);
+  }
+
+  Future<void> _applyZoom(double targetZoom) async {
+    final cam = cameraController;
+    if (cam == null || !cam.value.isInitialized) return;
+    final clamped = targetZoom.clamp(_minZoom, _maxZoom).toDouble();
+    try {
+      await cam.setZoomLevel(clamped);
+      isZoomed2x.value = clamped > 1.25;
+      debugPrint('🔍[MultiFace] Zoom set to ${clamped.toStringAsFixed(1)}x');
+    } catch (e) {
+      debugPrint('⚠️[MultiFace] setZoomLevel($clamped) failed: $e');
+    }
+  }
+
+  Future<void> _resetZoomSafely() async {
+    if (!isZoomed2x.value) return;
+    await _applyZoom(1.0);
   }
 
   /// Starts the live camera image stream for real-time multi-face detection & recognition.
@@ -185,6 +234,7 @@ class MultiFaceController extends GetxController {
 
   /// Stops the live camera image stream and clears active overlays and queued jobs.
   Future<void> stopRecognitionStream() async {
+    await _resetZoomSafely();
     final cam = cameraController;
     if (cam != null && _isStreaming) {
       try {
@@ -218,6 +268,7 @@ class MultiFaceController extends GetxController {
     }
 
     final shouldResume = isScanning.value;
+    await _resetZoomSafely();
     await stopRecognitionStream();
     isCameraInitialized.value = false;
     errorMessage.value = null;
@@ -354,13 +405,19 @@ class MultiFaceController extends GetxController {
         continue;
       }
 
-      final age = now.difference(t.lastRecognizedAt!);
+      // Recognized faces stay cached while tracking holds (no periodic 10s refresh).
+      if (t.status == FaceRecognitionStatus.recognized) {
+        continue;
+      }
+
+      // Unknown faces retry with exponential backoff up to _maxUnknownAttempts.
       if (t.status == FaceRecognitionStatus.notRegistered &&
-          age >= _unknownReCheckInterval) {
-        needed.add(t);
-      } else if (t.status == FaceRecognitionStatus.recognized &&
-          age >= _recognizedRefreshInterval) {
-        needed.add(t);
+          t.recognitionAttempts < _maxUnknownAttempts) {
+        final shift = (t.recognitionAttempts - 1).clamp(0, 2);
+        final backoffMs = _baseUnknownRetryMs * (1 << shift);
+        if (now.difference(t.lastRecognizedAt!).inMilliseconds >= backoffMs) {
+          needed.add(t);
+        }
       }
     }
 
@@ -466,12 +523,14 @@ class MultiFaceController extends GetxController {
         track.lastRecognizedAt = DateTime.now();
         track.lastRecognizedYaw = track.headYaw;
         track.similarity = res.similarity;
+        track.recognitionAttempts++;
         if (res.isMatch && res.matchedName != null) {
           track.status = FaceRecognitionStatus.recognized;
           track.name = res.matchedName;
         } else {
           track.status = FaceRecognitionStatus.notRegistered;
           track.name = null;
+          _maybeAutoZoomForDistantFaces();
         }
       }
 
@@ -536,6 +595,28 @@ class MultiFaceController extends GetxController {
     );
   }
 
+  void _maybeAutoZoomForDistantFaces() {
+    if (!canZoom2x.value || isZoomed2x.value || _autoZoomAttempted) return;
+    final tracks = _tracker.tracks;
+    if (tracks.isEmpty) return;
+
+    // Only auto-zoom when ALL visible faces are small (< 80px) so close faces aren't cropped.
+    final allSmall = tracks.every(
+      (t) =>
+          t.boundingBox.width < _autoZoomFaceSizePx &&
+          t.boundingBox.height < _autoZoomFaceSizePx,
+    );
+    if (!allSmall) return;
+
+    _autoZoomAttempted = true;
+    for (final t in tracks) {
+      if (t.status == FaceRecognitionStatus.notRegistered) {
+        t.needsReRecognition = true;
+      }
+    }
+    _applyZoom(2.0);
+  }
+
   void _syncChipSummaries() {
     final next = _tracker.tracks
         .map(
@@ -577,11 +658,14 @@ class MultiFaceController extends GetxController {
     _lastReportedFaceCount = faceCount;
     _lastReportedScanning = _isStreaming;
 
+    final workerTag = _faceRecognition.isUsingWorkerIsolate
+        ? 'W:${_faceRecognition.activeWorkerCount}'
+        : 'MAIN-FALLBACK';
     final label = !_isStreaming
-        ? 'Paused'
+        ? 'Paused • $workerTag'
         : faceCount == 0
-            ? 'Scanning • No faces'
-            : '$faceCount face${faceCount == 1 ? '' : 's'} detected';
+            ? 'Scanning • $workerTag'
+            : '$faceCount face${faceCount == 1 ? '' : 's'} • $workerTag';
     statusBadgeText.value =
         _lastMetrics.isNotEmpty && _isStreaming ? '$label • $_lastMetrics' : label;
   }
